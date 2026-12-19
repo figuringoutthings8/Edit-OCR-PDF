@@ -24,6 +24,7 @@ const TOOL_GROUPS = [
   { title: 'Convert from PDF', tools: [
     { id: 'pdf-image', label: 'PDF to JPG', icon: FileImage, accepts: '.pdf', formats: 'PDF', tone: 'orange' },
     { id: 'pdf-png', label: 'PDF to PNG · 200 DPI', icon: FileImage, accepts: '.pdf', formats: 'PDF', tone: 'violet' },
+    { id: 'pdf-visual-docx', label: 'PDF to visual Word', icon: BookOpenText, accepts: '.pdf', formats: 'PDF', tone: 'pink' },
     { id: 'pdf-text', label: 'PDF to Word', icon: BookOpenText, accepts: '.pdf', formats: 'PDF', tone: 'blue' },
   ]},
   { title: 'OCR & edit', tools: [
@@ -38,6 +39,7 @@ const toolDescriptions = {
   'text-pdf': 'Turn plain text or Markdown into a PDF.',
   'pdf-image': 'Export every PDF page as a high-resolution JPG.',
   'pdf-png': 'Lossless PNG page renders at 200 DPI; unlike JPG, PNG adds no compression artifacts.',
+  'pdf-visual-docx': 'Preserve every rendered page as an image and append a separate editable OCR transcript. Requires your self-hosted engine.',
   'pdf-text': 'Extract PDF text into an editable Word document.',
   'ocr-pdf': 'Recognize scanned pages and add a hidden, searchable text layer.',
   'ocr-image': 'Read text from an image and edit or export the result.',
@@ -131,13 +133,14 @@ async function getOcrWorker(logger) {
 async function convertOnSelfHostedServer({ file, tool, baseUrl, apiKey, onProgress, setOcrText }) {
   const targetByTool = {
     'image-pdf': 'pdf', 'word-pdf': 'pdf', 'text-pdf': 'pdf', 'pdf-image': 'jpg',
-    'pdf-png': 'png', 'pdf-text': 'docx', 'ocr-pdf': 'searchable-pdf', 'ocr-image': 'txt',
+    'pdf-png': 'png', 'pdf-visual-docx': 'visual-docx', 'pdf-text': 'docx', 'ocr-pdf': 'searchable-pdf', 'ocr-image': 'txt',
   };
   const target = targetByTool[tool.id];
   if (!target) throw new Error('This tool is not supported by the self-hosted conversion engine.');
   const form = new FormData(); form.append('file', file); form.append('target', target);
   if (target === 'png' || target === 'jpg') form.append('dpi', '200');
-  if (target === 'searchable-pdf' || (target === 'txt' && tool.id === 'ocr-image')) form.append('language', 'eng');
+  if (target === 'visual-docx') form.append('dpi', '300');
+  if (target === 'searchable-pdf' || target === 'visual-docx' || (target === 'txt' && tool.id === 'ocr-image')) form.append('language', 'eng');
   onProgress(10);
   const response = await fetch(`${baseUrl.replace(/\/+$/, '')}/api/convert`, {
     method: 'POST', headers: apiKey ? { 'X-API-Key': apiKey } : {}, body: form,
@@ -163,11 +166,14 @@ async function convertOnSelfHostedServer({ file, tool, baseUrl, apiKey, onProgre
     return { blob, name, label: 'Searchable PDF created by your server', extracted: text };
   }
   onProgress(100);
-  return { blob, name, label: `Converted by your self-hosted engine${blob.type === 'application/zip' ? ' (all pages)' : ''}` };
+  const label = tool.id === 'pdf-visual-docx'
+    ? 'Visual Word copy created: original page artwork plus a separate editable OCR transcript'
+    : `Converted by your self-hosted engine${blob.type === 'application/zip' ? ' (all pages)' : ''}`;
+  return { blob, name, label };
 }
 
 export default function App() {
-  const [activeTool, setActiveTool] = useState(ALL_TOOLS[5]);
+  const [activeTool, setActiveTool] = useState(ALL_TOOLS.find(tool => tool.id === 'ocr-pdf'));
   const [file, setFile] = useState(null);
   const [dragging, setDragging] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -215,6 +221,7 @@ export default function App() {
     setBusy(true); setError(''); setResult(null); setProgress(0);
     const progressCb = n => setProgress(Math.max(0, Math.min(100, n)));
     try {
+      if (engineMode === 'browser' && activeTool.id === 'pdf-visual-docx') throw new Error('Visual Word export requires the self-hosted engine. Open Engine → configure your server → Use my server.');
       let output;
       if (engineMode === 'server') {
         output = await convertOnSelfHostedServer({ file, tool: activeTool, baseUrl: engineBase, apiKey, onProgress: progressCb, setOcrText });
@@ -294,7 +301,7 @@ export default function App() {
     else if (type === 'docx') downloadBlob(await makeDocx(text), outputName(file?.name || 'recognized', 'docx'));
     else downloadBlob(await makePdf(text), outputName(file?.name || 'recognized', 'pdf'));
   };
-  const canRun = file && !busy;
+  const canRun = file && !busy && (activeTool.id !== 'pdf-visual-docx' || engineMode === 'server');
 
   return <div className="app-shell">
     <aside className="sidebar">
@@ -315,6 +322,7 @@ export default function App() {
         <section className="workspace-grid">
           <div className="panel convert-panel">
             <div className="panel-heading"><div><span className={`heading-icon ${activeTool.tone}`}><activeTool.icon size={19}/></span><div><h2>{activeTool.label}</h2><p>{activeTool.id === 'word-pdf' && engineMode === 'server' ? 'Rendered by your self-hosted LibreOffice engine; fonts/layout can differ from Microsoft Office.' : activeTool.id === 'word-pdf' ? toolDescriptions[activeTool.id] : activeTool.id === 'pdf-text' && engineMode === 'server' ? 'Reconstruct PDF layout into DOCX with your self-hosted PDF converter.' : toolDescriptions[activeTool.id]}</p></div></div><button className="more-btn" title="More options"><MoreHorizontal size={20}/></button></div>
+            {activeTool.id === 'pdf-visual-docx' && engineMode !== 'server' && <div className="engine-mode-hint">This visual-preservation export needs the self-hosted renderer. Open <strong>Engine</strong>, configure your server, then select <strong>Use my server</strong>.</div>}
             {!file ? <div className={`dropzone ${dragging ? 'drag-over' : ''}`} onDragOver={e => { e.preventDefault(); setDragging(true); }} onDragLeave={() => setDragging(false)} onDrop={onDrop} onClick={() => inputRef.current?.click()} role="button" tabIndex={0} onKeyDown={e => e.key === 'Enter' && inputRef.current?.click()}>
               <input ref={inputRef} type="file" accept={activeTool.accepts} hidden onChange={e => acceptFile(e.target.files?.[0])}/><div className="upload-orbit"><Upload size={22}/><span className="orbit-plus">+</span></div><h3>Drop your file here</h3><p>or <button className="browse-link" onClick={e => { e.stopPropagation(); inputRef.current?.click(); }}>browse files</button> from your device</p><span className="file-limit">{activeTool.formats} <i>·</i> UP TO 80 MB</span>
             </div> : <div className="file-card"><div className={`file-type ${file.type === 'application/pdf' ? 'type-pdf' : file.type.startsWith('image/') ? 'type-image' : 'type-doc'}`}>{file.type === 'application/pdf' ? <FileText size={20}/> : file.type.startsWith('image/') ? <Image size={20}/> : <FileText size={20}/>}</div><div className="file-details"><strong>{file.name}</strong><span>{prettySize(file.size)} <i>·</i> Ready to process</span></div><button className="remove-file" onClick={() => { setFile(null); setResult(null); setOcrText(''); }} aria-label="Remove file"><X size={17}/></button></div>}

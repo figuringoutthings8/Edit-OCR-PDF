@@ -13,6 +13,9 @@ from typing import Literal
 import img2pdf
 import pytesseract
 from docx import Document as WordDocument
+from docx.enum.section import WD_SECTION
+from docx.enum.text import WD_ALIGN_PARAGRAPH, WD_LINE_SPACING
+from docx.shared import Inches, Pt
 from fastapi import FastAPI, File, Form, Header, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
@@ -29,7 +32,7 @@ OCR_LANGUAGES = os.getenv("OCR_LANGUAGES", "eng")
 API_KEY = os.getenv("PAPERFLOW_API_KEY", "").strip()
 CORS_ORIGINS = [x.strip() for x in os.getenv("CORS_ORIGINS", "http://localhost:5173,http://127.0.0.1:5173").split(",") if x.strip()]
 ALLOWED_INPUTS = {"pdf", "doc", "docx", "odt", "rtf", "txt", "md", "ppt", "pptx", "odp", "xls", "xlsx", "ods", "csv", "png", "jpg", "jpeg", "webp", "tif", "tiff", "bmp"}
-ALLOWED_TARGETS = {"pdf", "docx", "txt", "jpg", "png", "searchable-pdf"}
+ALLOWED_TARGETS = {"pdf", "docx", "txt", "jpg", "png", "searchable-pdf", "visual-docx"}
 OFFICE_EXTENSIONS = {"doc", "docx", "odt", "rtf", "ppt", "pptx", "odp", "xls", "xlsx", "ods", "csv"}
 IMAGE_EXTENSIONS = {"png", "jpg", "jpeg", "webp", "tif", "tiff", "bmp"}
 
@@ -163,6 +166,71 @@ def ocr_image(source: Path, out_dir: Path, target: str, language: str) -> Path:
     raise ConversionError("Image OCR supports TXT, DOCX, or PDF output.")
 
 
+def pdf_to_visual_docx(source: Path, out_dir: Path, dpi: int, language: str) -> Path:
+    """Create a visual-first Word file: lossless full-page renders plus a separate editable OCR transcript."""
+    prefix = out_dir / f"{source.stem}-visual-page"
+    run_command(["pdftoppm", "-r", str(dpi), "-png", str(source), str(prefix)], cwd=out_dir)
+    pages = sorted(out_dir.glob(f"{prefix.name}-*.png"))
+    if not pages:
+        raise ConversionError("PDF renderer produced no pages for the visual Word export.")
+
+    extracted = run_command(["pdftotext", "-layout", str(source), "-"], cwd=out_dir).stdout
+    page_texts = extracted.split("\f")
+    if page_texts and not page_texts[-1].strip():
+        page_texts.pop()
+    while len(page_texts) < len(pages):
+        page_texts.append("")
+
+    document = WordDocument()
+    document.core_properties.title = f"{source.stem} — visual copy with editable transcript"
+    normal = document.styles["Normal"]
+    normal.font.name = "Arial"
+    normal.font.size = Pt(10)
+    for index, image_path in enumerate(pages):
+        if index == 0:
+            section = document.sections[0]
+        else:
+            section = document.add_section(WD_SECTION.NEW_PAGE)
+        with PILImage.open(image_path) as image:
+            px_width, px_height = image.size
+        page_width, page_height = Inches(px_width / dpi), Inches(px_height / dpi)
+        section.page_width = page_width
+        section.page_height = page_height
+        section.top_margin = section.bottom_margin = Inches(0)
+        section.left_margin = section.right_margin = Inches(0)
+        section.header_distance = section.footer_distance = Inches(0)
+
+        paragraph = document.add_paragraph()
+        paragraph.alignment = WD_ALIGN_PARAGRAPH.CENTER
+        paragraph.paragraph_format.space_before = Pt(0)
+        paragraph.paragraph_format.space_after = Pt(0)
+        paragraph.paragraph_format.line_spacing_rule = WD_LINE_SPACING.EXACTLY
+        paragraph.paragraph_format.line_spacing = page_height
+        paragraph.add_run().add_picture(str(image_path), width=page_width, height=page_height)
+
+        if not page_texts[index].strip():
+            try:
+                page_texts[index] = pytesseract.image_to_string(str(image_path), lang=language, timeout=JOB_TIMEOUT_SECONDS)
+            except pytesseract.TesseractError as exc:
+                raise ConversionError("OCR for the editable transcript failed; check that the selected language model is installed.") from exc
+
+    # Editable OCR is kept after the visual pages so text edits cannot move or repaint the preserved artwork.
+    transcript = document.add_section(WD_SECTION.NEW_PAGE)
+    transcript.page_width, transcript.page_height = Inches(8.27), Inches(11.69)
+    transcript.top_margin = transcript.bottom_margin = Inches(0.7)
+    transcript.left_margin = transcript.right_margin = Inches(0.75)
+    transcript.header_distance = transcript.footer_distance = Inches(0.3)
+    document.add_heading("Editable OCR transcript", level=1)
+    document.add_paragraph("The preceding pages are lossless image renders of the source PDF. This separately editable transcript is provided so edits do not disturb the visual copy.")
+    for index, text in enumerate(page_texts, start=1):
+        document.add_heading(f"Page {index}", level=2)
+        document.add_paragraph(text.strip() or "[No text could be recognized on this page.]")
+
+    output = out_dir / f"{source.stem}-visual-copy.docx"
+    document.save(output)
+    return output
+
+
 def render_pdf(source: Path, out_dir: Path, target: str, dpi: int) -> Path:
     prefix = out_dir / f"{source.stem}-page"
     fmt = "jpeg" if target == "jpg" else "png"
@@ -198,6 +266,9 @@ def convert(source: Path, out_dir: Path, target: str, dpi: int, language: str, u
         if not output.is_file() or output.stat().st_size == 0:
             raise ConversionError("OCR did not produce a searchable PDF.")
         return output, None
+
+    if suffix == "pdf" and target == "visual-docx":
+        return pdf_to_visual_docx(source, out_dir, dpi, language), None
 
     if target in {"jpg", "png"} and suffix == "pdf":
         return render_pdf(source, out_dir, target, dpi), None
@@ -288,7 +359,7 @@ async def convert_endpoint(
         raise HTTPException(status_code=422, detail="Unsupported target format.")
     if not 72 <= dpi <= 600:
         raise HTTPException(status_code=422, detail="DPI must be between 72 and 600.")
-    needs_ocr_language = target == "searchable-pdf" or (suffix in IMAGE_EXTENSIONS and target in {"txt", "docx"}) or (suffix == "pdf" and target == "txt" and ocr)
+    needs_ocr_language = target in {"searchable-pdf", "visual-docx"} or (suffix in IMAGE_EXTENSIONS and target in {"txt", "docx"}) or (suffix == "pdf" and target == "txt" and ocr)
     if needs_ocr_language:
         installed_langs = set(OCR_LANGUAGES.split("+"))
         language_parts = language.split("+")

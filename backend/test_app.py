@@ -1,6 +1,7 @@
+from io import BytesIO
+
 from fastapi.testclient import TestClient
 from PIL import Image as PILImage
-from io import BytesIO
 
 import app as converter
 

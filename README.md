@@ -37,17 +37,18 @@ The Docker Compose route is the recommended path because it installs the native 
 
 ## Self-hosted API formats
 
-`POST /api/convert` takes multipart fields `file`, `target`, and optional `dpi`, `language`, and `ocr`. Supported targets are `pdf`, `docx`, `txt`, `jpg`, `png`, and `searchable-pdf`. The web UI maps its conversion tools to these targets. Multipage PDF → image conversions return a ZIP. `/api/capabilities` reports the configured language models and upload limit. `X-API-Key` is checked when `PAPERFLOW_API_KEY` is set.
+`POST /api/convert` takes multipart fields `file`, `target`, and optional `dpi`, `language`, and `ocr`. Supported targets are `pdf`, `docx`, `txt`, `jpg`, `png`, `searchable-pdf`, and `visual-docx`. The web UI maps its conversion tools to these targets. Multipage PDF → image conversions return a ZIP. `/api/capabilities` reports the configured language models and upload limit. `X-API-Key` is checked when `PAPERFLOW_API_KEY` is set.
 
 - DOC/DOCX/ODT/RTF/PPT/PPTX/ODS/XLS/XLSX/CSV → PDF/TXT/DOCX uses the locally installed LibreOffice modules.
-- PDF → PNG/JPG uses local Poppler; PDF → DOCX uses `pdf2docx` reconstruction; PDF → TXT uses `pdftotext`.
+- PDF → PNG/JPG uses local Poppler; editable PDF → DOCX uses `pdf2docx` reconstruction; PDF → TXT uses `pdftotext`.
+- PDF → **visual DOCX** renders every page to a 300-DPI lossless PNG, places each image on its own Word page, and appends an editable OCR transcript after the image pages. The visible pages preserve stamps, logos, colors, handwriting, and layout as rendered; the transcript is separate so edits cannot shift the original artwork. This mode requires the self-hosted engine.
 - Scanned PDF → searchable PDF uses local OCRmyPDF/Tesseract. Image → TXT uses local Tesseract; image → PDF embeds the image locally.
 
 ## Fidelity: what the self-hosted stack can and cannot promise
 
 This removes dependence on **conversion API providers**, but not on the existence of format engines: Paperflow runs open-source engines that implement the formats. LibreOffice is not Microsoft Word, so fonts, pagination, and complex Office features can still render differently. Install fonts you are licensed to use in the backend image if you need them; the included Carlito/Caladea fonts are common metric-compatible substitutes, not a claim of perfect Microsoft Office equivalence. PDF → DOCX is a reconstruction and can reflow. OCR recognizes words; it cannot recover the editable source layout.
 
-For a strict visual-copy workflow, render with a pinned, known renderer and font set, export lossless raster pages at a declared DPI, and compare output/reference pages with a pixel-difference check. That can make the *flattened artwork* match at that resolution, but it sacrifices true text/vector editing and is not identical at arbitrary zoom. Paperflow's PDF → PNG tool uses a lossless 200-DPI raster render; image pages in an OCR'd PDF retain the original artwork with a recognized text layer. No app can guarantee both arbitrary cross-format pixel identity and full semantic editability because reflowable documents and fixed-layout pages encode different things.
+For a strict visual-copy workflow, render with a pinned, known renderer and font set, export lossless raster pages at a declared DPI, and compare output/reference pages with a pixel-difference check. That can make the *flattened artwork* match at that resolution, but it sacrifices true text/vector editing and is not identical at arbitrary zoom. Paperflow's PDF → PNG tool uses a lossless 200-DPI raster render; the visual-DOCX option uses 300-DPI rendered pages and adds editable transcript pages separately; image pages in an OCR'd PDF retain the original artwork with a recognized text layer. No app can guarantee both arbitrary cross-format pixel identity and full semantic editability because reflowable documents and fixed-layout pages encode different things.
 
 ## Host the complete app on Cloudflare (no local server)
 

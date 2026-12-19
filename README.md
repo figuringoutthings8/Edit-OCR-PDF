@@ -1,43 +1,54 @@
-# Paperflow — browser-based document tools
+# Paperflow — self-hosted document conversion & OCR
 
-A static React/Vite app for common document conversions and OCR. The app runs in the browser: uploaded document bytes are processed locally and are never sent to an application server. Recent activity stores only filenames, tool names, timestamps, and file sizes in `localStorage`; it does not store the documents themselves.
+Paperflow now has two engines:
 
-## Run locally
+1. **Browser engine** — continues to process supported files in the browser with no document upload.
+2. **Self-hosted engine** — an API and workers that you run on your own computer or server. It does not call iLovePDF, Microsoft Graph, Google, or any hosted conversion/OCR API. Use the **Engine** control in the header to choose it, set your server URL/API key, and test its health.
+
+The self-hosted stack is built from locally running open-source components: LibreOffice for office document rendering, OCRmyPDF + Tesseract for OCR/searchable PDFs, Poppler for PDF rendering/text extraction, Pillow/img2pdf for images, and FastAPI for the app's own conversion API. Dependency packages and container base images are downloaded when you build the stack; conversions and OCR then run inside your own containers. OCR language data is included in the backend image (English, Spanish, French, German).
+
+## Run the complete self-hosted app
+
+Install Docker Engine and the Docker Compose plugin on your own computer/server, then from the repository root:
 
 ```sh
-npm ci
-npm run dev
+cp .env.example .env
+# Optional but recommended if anything besides loopback can reach the app:
+# put a long random value in PAPERFLOW_API_KEY (for example: openssl rand -hex 32)
+docker compose up --build -d
 ```
 
-## Available tools
+Open **http://127.0.0.1:8080**. In the Engine panel choose **Test connection**, then **Use my server**. The API key is optional on loopback development; if configured in `.env`, enter the same key in the Engine panel. The browser keeps that key only in the current tab's `sessionStorage`; the endpoint preference is saved locally.
 
-- Image (PNG/JPEG/WEBP) → PDF
-- DOCX → PDF (text extraction and a clean re-layout; **not** a faithful reproduction of the DOCX design)
-- TXT/Markdown → PDF
-- PDF → page-by-page JPG or lossless PNG renders at 200 DPI
-- Text-based PDF → DOCX
-- Scanned PDF → searchable PDF with a transparent OCR text layer, plus editable OCR text
-- Image → editable OCR text
-- OCR text export as TXT, DOCX, or PDF
+The frontend container serves the website and proxies `/api` to the private backend container. The conversion API is not exposed as a separate public port. By default the website binds only to `127.0.0.1`, which is deliberate. For remote/LAN use, configure a firewall, TLS reverse proxy, strong `PAPERFLOW_API_KEY`, and the exact `CORS_ORIGINS` if the frontend is hosted on a different origin. Do not expose an unauthenticated conversion endpoint directly to the public internet. Files are streamed into an isolated temporary job directory and removed after the response; uploads default to a 100 MB server cap and conversions have a 180-second time limit. Set `MAX_UPLOAD_MB`, `MAX_CONCURRENT_JOBS`, `JOB_TIMEOUT_SECONDS`, and `OCR_LANGUAGES` in `.env` to tune your own machine. `docker compose logs -f backend` shows engine errors.
 
-PDF rendering uses PDF.js. OCR uses Tesseract.js with the English language model. On first OCR use, Tesseract downloads its worker/language assets from jsDelivr; the document itself remains local. Internet access is required until these assets are cached by the browser.
+### Run the API without the bundled frontend
 
-## Hosting on GitHub Pages
+The API docs and health information are at `/api/docs` and `/api/health` on your own API origin. For local development, start the backend on port 8000 and Vite on 5173; Vite proxies `/api` to the backend. Install system tools listed in `backend/Dockerfile` first, then:
 
-Yes—this project is a static site, so GitHub Pages can host the interface and client-side converters without an app server. A GitHub Actions workflow is included at `.github/workflows/deploy-pages.yml`; it builds and publishes on pushes to `main` or `arena/**`. In the repository settings, enable **Pages → Build and deployment → GitHub Actions**. For this repository the expected project-site URL is `https://figuringoutthings8.github.io/Edit-OCR-PDF/` once Pages is enabled and a deployment succeeds.
+```sh
+python3 -m venv .venv
+. .venv/bin/activate
+pip install -r backend/requirements-dev.txt
+cd backend && uvicorn app:app --host 0.0.0.0 --port 8000
+```
 
-Pages does not provide a backend. Browser storage is suitable only for small, device-local preferences/history. It is not shared, backed up, or durable like a database, and it does not provide accounts, cloud files, or server-side conversion. For those features, keep the Pages frontend and add an API/object-storage backend (for example, a small FastAPI or Node service on a platform such as Fly.io, Render, or Cloud Run, with private object storage and automatic file deletion). Do not store uploaded file contents in `localStorage`.
+The Docker Compose route is the recommended path because it installs the native conversion tools and OCR models together, with predictable versions.
 
-## Fidelity and OCR limitations
+## Self-hosted API formats
 
-## What “pixel-identical” can actually mean
+`POST /api/convert` takes multipart fields `file`, `target`, and optional `dpi`, `language`, and `ocr`. Supported targets are `pdf`, `docx`, `txt`, `jpg`, `png`, and `searchable-pdf`. The web UI maps its conversion tools to these targets. Multipage PDF → image conversions return a ZIP. `/api/capabilities` reports the configured language models and upload limit. `X-API-Key` is checked when `PAPERFLOW_API_KEY` is set.
 
-There is no general-purpose converter that can guarantee pixel-identical output **and** keep a document semantically editable across arbitrary formats. A DOCX page is a reflowable description; PDF is fixed-layout; JPG is lossy; fonts, renderers, print settings, and color-management change pixels. A practical, testable visual guarantee is possible only after choosing a *reference renderer and resolution*: render each source page with that renderer, then package those exact pixels as lossless PNG/TIFF pages in a PDF. At that chosen raster resolution the exported page artwork is preserved; text, vectors, links, accessibility, and editability are flattened/lost. OCR may add a separate invisible text layer, but does not recover original formatting.
+- DOC/DOCX/ODT/RTF/PPT/PPTX/ODS/XLS/XLSX/CSV → PDF/TXT/DOCX uses the locally installed LibreOffice modules.
+- PDF → PNG/JPG uses local Poppler; PDF → DOCX uses `pdf2docx` reconstruction; PDF → TXT uses `pdftotext`.
+- Scanned PDF → searchable PDF uses local OCRmyPDF/Tesseract. Image → TXT uses local Tesseract; image → PDF embeds the image locally.
 
-For PDFs this app now offers PDF→PNG at a fixed 200 DPI using PDF.js. PNG avoids JPG compression artifacts, but 200-DPI raster output is not identical to the original vector PDF at every zoom level. PDF→JPG is necessarily lossy. Image→PDF embeds the source image, and scanned-PDF OCR preserves the original PDF page artwork while adding hidden recognized text.
+## Fidelity: what the self-hosted stack can and cannot promise
 
-For Office files, fidelity requires converting through the document's authoritative renderer (ideally Word/Excel/PowerPoint itself), with the exact fonts, versions, and print settings. Microsoft Graph offers an authenticated `driveItem/content?format=pdf` conversion for supported formats, but it requires the file to be in OneDrive/SharePoint and has a 2 MB conversion limit; this would send documents to Microsoft and therefore cannot honestly be described as local-only ([Microsoft Graph conversion docs](https://learn.microsoft.com/en-us/graph/api/driveitem-get-content-format?view=graph-rest-1.0)). A self-hosted LibreOffice worker is a practical open-source fallback, but it is a different renderer and is not a pixel-identity guarantee. A production fidelity pipeline should preserve the source, generate a PDF with the chosen native renderer, embed fonts where licensing permits, rasterize both reference and output at the same DPI, compute per-pixel differences, and reject/flag anything that exceeds a declared tolerance.
+This removes dependence on **conversion API providers**, but not on the existence of format engines: Paperflow runs open-source engines that implement the formats. LibreOffice is not Microsoft Word, so fonts, pagination, and complex Office features can still render differently. Install fonts you are licensed to use in the backend image if you need them; the included Carlito/Caladea fonts are common metric-compatible substitutes, not a claim of perfect Microsoft Office equivalence. PDF → DOCX is a reconstruction and can reflow. OCR recognizes words; it cannot recover the editable source layout.
 
-The current DOCX→PDF option extracts text and lays it out anew; it is explicitly **not** a faithful style-preserving conversion. The text-based PDF→DOCX option likewise extracts text rather than reconstructing original formatting. OCR is recognition, not recovery of the source; accuracy depends on scan quality, language, layout, and handwriting. The OCR text layer currently uses a standard Latin PDF font, so non-Latin scripts may not be fully searchable in the PDF. The separately exported DOCX/TXT contains recognized text and may need proofreading.
+For a strict visual-copy workflow, render with a pinned, known renderer and font set, export lossless raster pages at a declared DPI, and compare output/reference pages with a pixel-difference check. That can make the *flattened artwork* match at that resolution, but it sacrifices true text/vector editing and is not identical at arbitrary zoom. Paperflow's PDF → PNG tool uses a lossless 200-DPI raster render; image pages in an OCR'd PDF retain the original artwork with a recognized text layer. No app can guarantee both arbitrary cross-format pixel identity and full semantic editability because reflowable documents and fixed-layout pages encode different things.
 
-To offer authoritative Office rendering while retaining a static GitHub Pages frontend, add a separately hosted, authenticated conversion API. If files must never leave the user's device, the alternative is to use the user's own desktop Word/Excel export or a native local LibreOffice install; a static browser page cannot invoke those native renderers. GitHub Pages alone cannot run a server-side converter.
+## GitHub Pages
+
+GitHub Pages can host only the static browser engine. It cannot run LibreOffice, Poppler, Tesseract, or the FastAPI backend. If you keep the UI on Pages, set the Engine URL to a server that **you** operate, enable HTTPS, configure that backend's CORS allowlist for the Pages origin, and protect it with an API key. For the simplest private deployment with no separate hosting company, run the entire Compose stack on your own computer/server and access it over your local network or your own secured connection.

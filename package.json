@@ -5,10 +5,13 @@
   "type": "module",
   "scripts": {
     "dev": "vite --host 0.0.0.0",
-    "build": "vite build",
-    "preview": "vite preview --host 0.0.0.0"
+    "build": "npm run assets:ocr && vite build",
+    "preview": "vite preview --host 0.0.0.0",
+    "assets:ocr": "node scripts/copy-ocr-assets.mjs",
+    "predev": "npm run assets:ocr"
   },
   "dependencies": {
+    "@tesseract.js-data/eng": "^1.0.0",
     "docx": "^9.5.1",
     "jspdf": "^4.2.1",
     "lucide-react": "^0.468.0",

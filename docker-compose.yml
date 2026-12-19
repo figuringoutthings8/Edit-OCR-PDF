@@ -1,6 +1,8 @@
 services:
   backend:
-    build: ./backend
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
     environment:
       PAPERFLOW_API_KEY: ${PAPERFLOW_API_KEY:-}
       MAX_UPLOAD_MB: ${MAX_UPLOAD_MB:-100}

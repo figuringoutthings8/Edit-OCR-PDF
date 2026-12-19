@@ -10,9 +10,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /srv/paperflow
-COPY requirements.txt ./requirements.txt
+COPY backend/requirements.txt ./requirements.txt
 RUN pip install --no-cache-dir -r requirements.txt
-COPY app.py ./app.py
+COPY backend/app.py ./app.py
 RUN useradd --create-home --uid 10001 paperflow && chown -R paperflow:paperflow /srv/paperflow
 USER paperflow
 EXPOSE 8000

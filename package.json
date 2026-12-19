@@ -8,7 +8,9 @@
     "build": "npm run assets:ocr && vite build",
     "preview": "vite preview --host 0.0.0.0",
     "assets:ocr": "node scripts/copy-ocr-assets.mjs",
-    "predev": "npm run assets:ocr"
+    "predev": "npm run assets:ocr",
+    "check:cloudflare": "tsc -p tsconfig.cloudflare.json",
+    "deploy:cloudflare": "wrangler deploy"
   },
   "dependencies": {
     "@tesseract.js-data/eng": "^1.0.0",
@@ -23,7 +25,10 @@
     "tesseract.js": "^6.0.1"
   },
   "devDependencies": {
+    "@cloudflare/workers-types": "^5.20261217.1",
     "@vitejs/plugin-react": "^4.3.4",
-    "vite": "^6.0.7"
+    "typescript": "^5.9.3",
+    "vite": "^6.0.7",
+    "wrangler": "^4.176.0"
   }
 }

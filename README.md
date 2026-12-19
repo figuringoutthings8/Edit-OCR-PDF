@@ -1,66 +1,60 @@
 # Paperflow — self-hosted document conversion & OCR
 
-Paperflow now has two engines:
+Paperflow has a browser engine and a self-hosted conversion API. The API does not call iLovePDF, Microsoft Graph, Google, or any hosted conversion/OCR API. It runs open-source engines under your account: LibreOffice for office document rendering, OCRmyPDF + Tesseract for OCR/searchable PDFs, Poppler for PDF rendering/text extraction, Pillow/img2pdf for images, and FastAPI for Paperflow's conversion API.
 
-1. **Browser engine** — continues to process supported files in the browser with no document upload.
-2. **Self-hosted engine** — an API and workers that you run on your own computer or server. It does not call iLovePDF, Microsoft Graph, Google, or any hosted conversion/OCR API. Use the **Engine** control in the header to choose it, set your server URL/API key, and test its health.
+The English OCR worker and language model are included in the browser build. Dependency packages and base images are downloaded when building; document processing itself runs locally in the browser or on the server you configure.
 
-The self-hosted stack is built from locally running open-source components: LibreOffice for office document rendering, OCRmyPDF + Tesseract for OCR/searchable PDFs, Poppler for PDF rendering/text extraction, Pillow/img2pdf for images, and FastAPI for the app's own conversion API. Dependency packages and container base images are downloaded when you build the stack; conversions and OCR then run inside your own containers. OCR language data is included in the backend image (English, Spanish, French, German).
+## Run the complete stack yourself
 
-## Run the complete self-hosted app
-
-Install Docker Engine and the Docker Compose plugin on your own computer/server, then from the repository root:
+Install Docker Engine and the Docker Compose plugin on your own computer/server, then:
 
 ```sh
 cp .env.example .env
-# Optional but recommended if anything besides loopback can reach the app:
-# put a long random value in PAPERFLOW_API_KEY (for example: openssl rand -hex 32)
 docker compose up --build -d
 ```
 
-Open **http://127.0.0.1:8080**. In the Engine panel choose **Test connection**, then **Use my server**. The API key is optional on loopback development; if configured in `.env`, enter the same key in the Engine panel. The browser keeps that key only in the current tab's `sessionStorage`; the endpoint preference is saved locally.
+Open **http://127.0.0.1:8080** and use the **Engine** control. If you set `PAPERFLOW_API_KEY` in `.env`, enter that same key in the Engine panel. On loopback the key is optional; do not expose an unauthenticated endpoint to the public internet. The API is private behind the frontend container. Uploaded files are put in a temporary job folder and removed after the response. See `.env.example` to tune upload size, timeouts, OCR languages, and worker concurrency.
 
-The frontend container serves the website and proxies `/api` to the private backend container. The conversion API is not exposed as a separate public port. By default the website binds only to `127.0.0.1`, which is deliberate. For remote/LAN use, configure a firewall, TLS reverse proxy, strong `PAPERFLOW_API_KEY`, and the exact `CORS_ORIGINS` if the frontend is hosted on a different origin. Do not expose an unauthenticated conversion endpoint directly to the public internet. Files are streamed into an isolated temporary job directory and removed after the response; uploads default to a 100 MB server cap and conversions have a 180-second time limit. Set `MAX_UPLOAD_MB`, `MAX_CONCURRENT_JOBS`, `JOB_TIMEOUT_SECONDS`, and `OCR_LANGUAGES` in `.env` to tune your own machine. `docker compose logs -f backend` shows engine errors.
+## Host the UI on Cloudflare and the backend on Render.com
 
-### Run the API without the bundled frontend
+This is a straightforward cloud setup that does not require your computer to stay on. Cloudflare hosts the static React site; Render runs the Docker-based conversion API. Files are sent from the visitor's browser to **your Render service** when the user selects the server engine—this is your own API instance, not an external conversion API provider.
 
-The API docs and health information are at `/api/docs` and `/api/health` on your own API origin. For local development, start the backend on port 8000 and Vite on 5173; Vite proxies `/api` to the backend. Install system tools listed in `backend/Dockerfile` first, then:
+### 1. Deploy the backend on Render
 
-```sh
-python3 -m venv .venv
-. .venv/bin/activate
-pip install -r backend/requirements-dev.txt
-cd backend && uvicorn app:app --host 0.0.0.0 --port 8000
-```
+A Render Blueprint is included as `render.yaml`. In Render, choose **New → Blueprint**, connect this GitHub repository/branch, and review the `paperflow-api` web service. Render supports Docker services built from a repository Dockerfile, including a Dockerfile at a non-root path; the service uses `backend/Dockerfile` with the repository root as its build context ([Render Docker docs](https://render.com/docs/docker)).
 
-The Docker Compose route is the recommended path because it installs the native conversion tools and OCR models together, with predictable versions.
+Set these values in Render's environment settings:
+
+- `PAPERFLOW_API_KEY`: a long random secret. Never commit it. The Blueprint prompts you to supply it.
+- `CORS_ORIGINS`: the exact Cloudflare Pages origin, e.g. `https://your-project.pages.dev` (add a custom domain too if you use one).
+- `MAX_UPLOAD_MB=80`, `JOB_TIMEOUT_SECONDS=180`, `MAX_CONCURRENT_JOBS=2`, `OCR_LANGUAGES=eng+spa+fra+deu`.
+- `PORT=8000` is already set by the Blueprint; the API listens on that port.
+
+Set the Render health-check path to `/api/health` (also configured in `render.yaml`). Once deployed, visit `https://<your-service>.onrender.com/api/health`; a fully provisioned backend should report `ok: true` and the local engine availability.
+
+For real OCR/conversion traffic, choose a paid Render plan with adequate memory. Render's Free web services have 512 MB RAM, spin down after 15 minutes without traffic, and can take about a minute to wake up; that is not a good fit for a responsive LibreOffice/OCR service ([Render Free plan limits](https://render.com/docs/free), [compute plans](https://render.com/docs/compute-plans)). The API only uses temporary job storage, so it does not need a persistent disk.
+
+### 2. Deploy the frontend on Cloudflare Pages
+
+Create a Pages project in Cloudflare and connect the same repository/branch. Set the build command to `npm ci && npm run build` and the output directory to `dist`. Pages serves only the frontend; it does not run the conversion engines. The `render.yaml` Blueprint deploys the API separately.
+
+After both deployments are ready, open the Pages site → **Engine**. Set **Self-hosted server URL** to the Render origin only (for example `https://paperflow-api-abc.onrender.com`, without `/api`), enter the same `PAPERFLOW_API_KEY`, click **Test connection**, then choose **Use my server**. The key is stored in the browser tab's `sessionStorage`; the endpoint is saved locally. CORS must allow the exact Pages origin, or the browser will block uploads.
+
+### Cloudflare Workers + Containers alternative
+
+Instead of Pages + Render, this repo also has a single-origin Workers Static Assets + Containers deployment in `wrangler.jsonc` and `cloudflare/worker.ts`. Cloudflare serves the site and runs the conversion Docker image; no Render service is needed. Deploy it through **Workers Builds** using build command `npm ci && npm run build && npm run check:cloudflare` and deploy command `npm run deploy:cloudflare`. Add the secret `PAPERFLOW_API_KEY` in the Worker's **Settings → Variables and Secrets**. This option requires Cloudflare Containers and is billed separately from static Pages; check the [current pricing](https://developers.cloudflare.com/containers/platform/pricing/) and [limits](https://developers.cloudflare.com/containers/platform/limits/). See [Workers Builds](https://developers.cloudflare.com/workers/ci-cd/builds/) and [Containers deployment](https://developers.cloudflare.com/containers/guides/deploy/).
 
 ## Self-hosted API formats
 
-`POST /api/convert` takes multipart fields `file`, `target`, and optional `dpi`, `language`, and `ocr`. Supported targets are `pdf`, `docx`, `txt`, `jpg`, `png`, `searchable-pdf`, and `visual-docx`. The web UI maps its conversion tools to these targets. Multipage PDF → image conversions return a ZIP. `/api/capabilities` reports the configured language models and upload limit. `X-API-Key` is checked when `PAPERFLOW_API_KEY` is set.
+`POST /api/convert` takes multipart fields `file`, `target`, and optional `dpi`, `language`, and `ocr`. Targets: `pdf`, `docx`, `txt`, `jpg`, `png`, `searchable-pdf`, and `visual-docx`. Multipage PDF-to-image output is a ZIP. `/api/capabilities` reports languages and limits. `X-API-Key` is enforced when `PAPERFLOW_API_KEY` is set.
 
-- DOC/DOCX/ODT/RTF/PPT/PPTX/ODS/XLS/XLSX/CSV → PDF/TXT/DOCX uses the locally installed LibreOffice modules.
-- PDF → PNG/JPG uses local Poppler; editable PDF → DOCX uses `pdf2docx` reconstruction; PDF → TXT uses `pdftotext`.
-- PDF → **visual DOCX** renders every page to a 300-DPI lossless PNG, places each image on its own Word page, and appends an editable OCR transcript after the image pages. The visible pages preserve stamps, logos, colors, handwriting, and layout as rendered; the transcript is separate so edits cannot shift the original artwork. This mode requires the self-hosted engine.
-- Scanned PDF → searchable PDF uses local OCRmyPDF/Tesseract. Image → TXT uses local Tesseract; image → PDF embeds the image locally.
+- DOC/DOCX/ODT/RTF/PPT/PPTX/ODS/XLS/XLSX/CSV → PDF/TXT/DOCX uses local LibreOffice.
+- PDF → JPG/PNG uses local Poppler; editable PDF → DOCX uses `pdf2docx` reconstruction; PDF → TXT uses `pdftotext`.
+- PDF → **visual DOCX** renders each page to a 300-DPI lossless PNG, places each image on its own Word page, then appends a separate editable text transcript. The visible pages retain the rendered logos, stamps, colors, handwriting, and layout; transcript edits cannot move the page artwork. This requires the self-hosted engine.
+- Scanned PDF → searchable PDF uses OCRmyPDF/Tesseract. Image → TXT uses Tesseract; image → PDF embeds the image locally.
 
-## Fidelity: what the self-hosted stack can and cannot promise
+## Visual fidelity: precise trade-off
 
-This removes dependence on **conversion API providers**, but not on the existence of format engines: Paperflow runs open-source engines that implement the formats. LibreOffice is not Microsoft Word, so fonts, pagination, and complex Office features can still render differently. Install fonts you are licensed to use in the backend image if you need them; the included Carlito/Caladea fonts are common metric-compatible substitutes, not a claim of perfect Microsoft Office equivalence. PDF → DOCX is a reconstruction and can reflow. OCR recognizes words; it cannot recover the editable source layout.
+A visual DOCX preserves the source renderer's page appearance by making each visible Word page a high-resolution image. That is the strongest way to keep stamps, logos, colors, and layout together for the human eye. The page itself is **not line-by-line editable text**; its OCR transcript is appended separately and is editable. If you edit the transcript, it does not repaint the image. If you need words editable at their original positions, a converter must reconstruct text, fonts, colors, and image patches; layout/color differences then become possible. No cross-format tool can guarantee both arbitrary in-place editability and pixel-identical appearance for every source document.
 
-For a strict visual-copy workflow, render with a pinned, known renderer and font set, export lossless raster pages at a declared DPI, and compare output/reference pages with a pixel-difference check. That can make the *flattened artwork* match at that resolution, but it sacrifices true text/vector editing and is not identical at arbitrary zoom. Paperflow's PDF → PNG tool uses a lossless 200-DPI raster render; the visual-DOCX option uses 300-DPI rendered pages and adds editable transcript pages separately; image pages in an OCR'd PDF retain the original artwork with a recognized text layer. No app can guarantee both arbitrary cross-format pixel identity and full semantic editability because reflowable documents and fixed-layout pages encode different things.
-
-## Host the complete app on Cloudflare (no local server)
-
-Use **Cloudflare Workers with Static Assets + Containers**, rather than Pages alone. The Worker serves the built frontend from `dist/`, and sends `/api/*` requests to the FastAPI/LibreOffice/Tesseract container. The Worker and container share one origin, so the app does not need a third-party conversion API or cross-origin setup. This repository includes `wrangler.jsonc`, `cloudflare/worker.ts`, and the container image wiring for that deployment.
-
-1. In Cloudflare, use a **Workers Paid** account/plan with **Containers** enabled. Containers are not included in the Free tier; the container resources are billed based on active use and provisioned instance size. The configured `standard-2` instance is 1 vCPU, 6 GiB memory, and 12 GB disk. Check current regional pricing and limits before enabling production traffic: [Containers pricing](https://developers.cloudflare.com/containers/platform/pricing/) and [instance limits](https://developers.cloudflare.com/containers/platform/limits/).
-2. In **Workers & Pages → Create application**, connect this GitHub repository to **Workers Builds**. For the first deployment, set the Worker's **production branch** to `arena/cec30715-edit-ocr-pdf`; alternatively, merge this branch to `main` first and select `main`. Set the **Build command** to `npm ci && npm run build && npm run check:cloudflare` and the **Deploy command** to `npm run deploy:cloudflare`. Use a production build for Containers; Cloudflare preview builds may upload Worker code without rolling out the container image.
-3. In the Worker's **Settings → Variables and Secrets**, add a secret named `PAPERFLOW_API_KEY` with a long random value. Do not put it in Git or a build variable. In the live app, open **Engine**, enter that same key, run **Test connection**, and choose **Use my server**. The key is stored only in the current browser tab's session storage.
-4. Connect a custom domain or use the Worker `workers.dev` address shown by Cloudflare. Static files and OCR model assets are included in the deployment. The first conversion can take longer while Cloudflare starts the container; subsequent requests reuse it, and it can sleep after inactivity.
-
-Workers Builds runs the build/deploy commands in Cloudflare's build environment and can build the configured Docker image there; you do **not** need to keep your own computer or Docker daemon running for the hosted site. See Cloudflare's [Workers Builds setup](https://developers.cloudflare.com/workers/ci-cd/builds/) and [Container deployment guide](https://developers.cloudflare.com/containers/guides/deploy/). Uploads are capped at 80 MB in the UI, below Cloudflare's documented 100 MiB per-request Container forwarding limit ([Cloudflare limits](https://developers.cloudflare.com/containers/platform/limits/)). You can lower the UI/server caps or choose a smaller instance to control resource usage.
-
-### GitHub Pages alternative
-
-Pages can host only the static browser engine; it cannot run this conversion container. You could host the UI on Pages and point it to a Worker API, but that requires cross-origin configuration and adds complexity. For the simplest Cloudflare deployment, use the included single-origin Worker static-assets setup above.
+For an original scanned PDF, **Make PDF searchable** is the closest match: it keeps the PDF's page artwork and adds an invisible recognized text layer. The 300-DPI visual DOCX keeps rendered page artwork in a Word container, not the original vector instructions. PDF-to-PNG is lossless at its chosen 200-DPI render; zooming beyond that can reveal raster pixels. OCR is recognition and may need proofreading.

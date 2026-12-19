@@ -1,0 +1,23 @@
+services:
+  - type: web
+    name: paperflow-api
+    runtime: docker
+    dockerfilePath: ./backend/Dockerfile
+    dockerContext: .
+    healthCheckPath: /api/health
+    autoDeploy: true
+    envVars:
+      - key: PORT
+        value: "8000"
+      - key: PAPERFLOW_API_KEY
+        sync: false
+      - key: MAX_UPLOAD_MB
+        value: "80"
+      - key: JOB_TIMEOUT_SECONDS
+        value: "180"
+      - key: MAX_CONCURRENT_JOBS
+        value: "2"
+      - key: OCR_LANGUAGES
+        value: eng+spa+fra+deu
+      - key: CORS_ORIGINS
+        sync: false

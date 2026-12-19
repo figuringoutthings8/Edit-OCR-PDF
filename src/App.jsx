@@ -23,6 +23,7 @@ const TOOL_GROUPS = [
   ]},
   { title: 'Convert from PDF', tools: [
     { id: 'pdf-image', label: 'PDF to JPG', icon: FileImage, accepts: '.pdf', formats: 'PDF', tone: 'orange' },
+    { id: 'pdf-png', label: 'PDF to PNG · 200 DPI', icon: FileImage, accepts: '.pdf', formats: 'PDF', tone: 'violet' },
     { id: 'pdf-text', label: 'PDF to Word', icon: BookOpenText, accepts: '.pdf', formats: 'PDF', tone: 'blue' },
   ]},
   { title: 'OCR & edit', tools: [
@@ -36,6 +37,7 @@ const toolDescriptions = {
   'word-pdf': 'Extract DOCX text into a clean PDF. Original page styling is not retained.',
   'text-pdf': 'Turn plain text or Markdown into a PDF.',
   'pdf-image': 'Export every PDF page as a high-resolution JPG.',
+  'pdf-png': 'Lossless PNG page renders at 200 DPI; unlike JPG, PNG adds no compression artifacts.',
   'pdf-text': 'Extract PDF text into an editable Word document.',
   'ocr-pdf': 'Recognize scanned pages and add a hidden, searchable text layer.',
   'ocr-image': 'Read text from an image and edit or export the result.',
@@ -64,6 +66,18 @@ async function renderPdfJpg(file, onProgress) {
     const canvas = document.createElement('canvas'); canvas.width = viewport.width; canvas.height = viewport.height;
     await page.render({ canvasContext: canvas.getContext('2d'), viewport }).promise;
     outputs.push({ blob: await canvasToBlob(canvas), name: outputName(file.name, `page-${String(i).padStart(2, '0')}.jpg`) });
+    onProgress(Math.round(i / pdf.numPages * 100));
+  }
+  return outputs;
+}
+async function renderPdfPng(file, onProgress) {
+  const pdf = await pdfDocument(file); const outputs = [];
+  for (let i = 1; i <= pdf.numPages; i++) {
+    const page = await pdf.getPage(i); const viewport = page.getViewport({ scale: 200 / 72 });
+    const canvas = document.createElement('canvas'); canvas.width = Math.ceil(viewport.width); canvas.height = Math.ceil(viewport.height);
+    await page.render({ canvasContext: canvas.getContext('2d'), viewport }).promise;
+    const blob = await new Promise((resolve, reject) => canvas.toBlob(value => value ? resolve(value) : reject(new Error('Could not create PNG.')), 'image/png'));
+    outputs.push({ blob, name: outputName(file.name, `page-${String(i).padStart(2, '0')}.png`) });
     onProgress(Math.round(i / pdf.numPages * 100));
   }
   return outputs;
@@ -156,6 +170,12 @@ export default function App() {
           else output = { items, label: `${items.length} JPG pages ready` };
           break;
         }
+        case 'pdf-png': {
+          const items = await renderPdfPng(file, progressCb);
+          if (items.length === 1) output = { ...items[0], label: 'Lossless PNG page created (200 DPI)' };
+          else output = { items, label: `${items.length} lossless PNG pages ready (200 DPI)` };
+          break;
+        }
         case 'pdf-text': {
           const text = await extractPdfText(file, progressCb);
           output = { blob: await makeDocx(text), name: outputName(file.name, 'docx'), label: 'Editable Word file created' }; break;
@@ -212,7 +232,7 @@ export default function App() {
       <a className="brand" href="#top" aria-label="Paperflow home"><span className="brand-mark"><Files size={19} strokeWidth={2.4}/></span><span>paperflow<span className="brand-period">.</span></span></a>
       <div className="sidebar-scroll">
         <div className="side-label">WORKSPACE</div>
-        <button className="nav-item selected"><Zap size={17}/><span>All tools</span><span className="nav-count">7</span></button>
+        <button className="nav-item selected"><Zap size={17}/><span>All tools</span><span className="nav-count">{ALL_TOOLS.length}</span></button>
         <button className="nav-item" onClick={() => document.getElementById('recent')?.scrollIntoView({ behavior: 'smooth' })}><Clock3 size={17}/><span>Recent files</span></button>
         <div className="side-label tools-label">TOOLS</div>
         {TOOL_GROUPS.map(group => <section className="side-group" key={group.title}><div className="side-group-title">{group.title}</div>{group.tools.map(tool => <button key={tool.id} className={`nav-item ${activeTool.id === tool.id ? 'nav-active' : ''}`} onClick={() => selectTool(tool)}><tool.icon size={16}/><span>{tool.label}</span></button>)}</section>)}
@@ -238,7 +258,7 @@ export default function App() {
           </div>
           <aside className="right-column"><div className="insight-card"><div className="insight-top"><span className="insight-icon"><ScanText size={18}/></span><span className="recommend-label">GOOD TO KNOW</span></div><h3>Scanned document?</h3><p>A scan is a picture of text. Use OCR to recognize its words, make it searchable, and export editable text.</p><button className="text-action" onClick={() => selectTool(ALL_TOOLS.find(t => t.id === 'ocr-pdf'))}>Try PDF OCR <ArrowRight size={15}/></button><div className="insight-decoration">Aa</div></div><div className="how-card"><div className="how-title"><span className="how-icon"><ShieldCheck size={16}/></span><strong>Private by default</strong></div><p>Your documents never leave this browser. Files are processed locally and are not saved to a server.</p><div className="how-foot"><CloudOff size={14}/> DOCUMENT NEVER UPLOADED</div></div><div className="tip-card"><div className="tip-icon"><Zap size={15}/></div><div><strong>Quick tip</strong><p>For clearer OCR, upload a sharp scan with straight, well-lit pages.</p></div></div></aside>
         </section>
-        <section className="tools-section"><div className="section-heading"><div><span className="eyebrow">PICK UP WHERE YOU LEFT OFF</span><h2>Explore all tools</h2></div><span className="tools-caption">7 browser-based tools</span></div><div className="tool-groups">{TOOL_GROUPS.map(group => <div className="tool-group" key={group.title}><h3>{group.title}</h3><div className="tool-cards">{group.tools.map(tool => <button className={`tool-card ${activeTool.id === tool.id ? 'tool-selected' : ''}`} key={tool.id} onClick={() => selectTool(tool)}><span className={iconClass(tool.tone)}><tool.icon size={18}/></span><strong>{tool.label}</strong><span className="card-arrow"><ArrowRight size={15}/></span>{tool.featured && <i className="feature-dot"/>}</button>)}</div></div>)}</div></section>
+        <section className="tools-section"><div className="section-heading"><div><span className="eyebrow">PICK UP WHERE YOU LEFT OFF</span><h2>Explore all tools</h2></div><span className="tools-caption">{ALL_TOOLS.length} browser-based tools</span></div><div className="tool-groups">{TOOL_GROUPS.map(group => <div className="tool-group" key={group.title}><h3>{group.title}</h3><div className="tool-cards">{group.tools.map(tool => <button className={`tool-card ${activeTool.id === tool.id ? 'tool-selected' : ''}`} key={tool.id} onClick={() => selectTool(tool)}><span className={iconClass(tool.tone)}><tool.icon size={18}/></span><strong>{tool.label}</strong><span className="card-arrow"><ArrowRight size={15}/></span>{tool.featured && <i className="feature-dot"/>}</button>)}</div></div>)}</div></section>
         <section className="recent-section" id="recent"><div className="section-heading recent-heading"><div><span className="eyebrow">YOUR WORKSPACE</span><h2>Recent activity</h2></div>{history.length > 0 && <button className="clear-history" onClick={() => { setHistory([]); localStorage.removeItem('paperflow-history'); }}>Clear history</button>}</div>{history.length ? <div className="history-list">{history.map(item => <div className="history-row" key={item.id}><div className="history-icon"><FileText size={17}/></div><div className="history-file"><strong>{item.name}</strong><span>{item.action} <i>·</i> {item.size ? prettySize(item.size) : 'Browser processed'}</span></div><span className="history-date">{item.at}</span><Check className="history-check" size={16}/></div>)}</div> : <div className="empty-history"><div className="empty-clock"><Clock3 size={18}/></div><div><strong>Your recent files will show up here</strong><span>Conversions are kept on this device only.</span></div></div>}</section>
         <footer className="page-footer" id="privacy-note"><span>paperflow<span className="brand-period">.</span> <i>Simple tools. Thoughtful privacy.</i></span><span><LockKeyhole size={13}/> Your files stay on your device</span></footer>
       </div>

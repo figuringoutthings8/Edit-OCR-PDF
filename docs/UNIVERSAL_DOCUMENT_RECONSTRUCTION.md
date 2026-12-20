@@ -65,4 +65,4 @@ The conversion API must not label a rasterized PDF export as a structurally edit
 
 ## Visual regression status
 
-The branch currently has unit-level geometry, artwork-mask, and mixed-page-size assertions. A complete visual-regression gate still needs deterministic rendered reference fixtures and page-level image comparison (including tolerances for font rasterization), as well as real-document coverage across the supported formats. Unit assertions alone are not evidence of visual equivalence.
+The branch now includes a deterministic artwork fixture that is converted to DOCX, rendered back to PDF with LibreOffice, and compared page-by-page against its source raster using bounded mean and 99th-percentile pixel differences. It also checks mixed page sizes, rotated page geometry, OCR cleanup, native package byte preservation, and frontend rendering/build. This is an initial visual-regression gate, not complete corpus coverage: real-document fixtures are still needed for tables, forms, multilingual text, handwriting, stamps, low-contrast watermarks, and each Office family.

@@ -29,6 +29,9 @@ const TOOL_GROUPS = [
     { id: 'pdf-visual-docx', label: 'Any document to Word (visual)', icon: BookOpenText, accepts: '.pdf,.doc,.docx,.odt,.rtf,.ppt,.pptx,.odp,.xls,.xlsx,.ods,.csv,.txt,.md,.png,.jpg,.jpeg,.webp,.tif,.tiff,.bmp', formats: 'PDF, Office, images, TXT, MD', tone: 'pink' },
     { id: 'pdf-text', label: 'PDF to Word (editable)', icon: BookOpenText, accepts: '.pdf', formats: 'PDF', tone: 'blue' },
   ]},
+  { title: 'Preserve native structure', tools: [
+    { id: 'native-office', label: 'Preserve original Office file', icon: Files, accepts: '.doc,.docx,.odt,.rtf,.ppt,.pptx,.odp,.xls,.xlsx,.ods,.csv', formats: 'Word, PowerPoint, spreadsheets', tone: 'green' },
+  ]},
   { title: 'OCR & edit', tools: [
     { id: 'ocr-pdf', label: 'Make PDF searchable', icon: ScanText, accepts: '.pdf', formats: 'Scanned PDF', tone: 'violet', featured: true },
     { id: 'ocr-image', label: 'Image to editable text', icon: FileSearch, accepts: '.jpg,.jpeg,.png,.webp,.tif,.tiff,.bmp', formats: 'JPG, PNG, WEBP, TIFF, BMP', tone: 'pink' },
@@ -43,6 +46,7 @@ const toolDescriptions = {
   'pdf-png': 'Lossless PNG page renders at 200 DPI; unlike JPG, PNG adds no compression artifacts.',
   'pdf-visual-docx': 'Convert PDFs, Office documents, spreadsheets, presentations, images, and text files into a page-faithful Word copy. Preserve rendered page size, padding, margins, logos, watermarks, signatures, and images as artwork; reconstruct confidently recognized text throughout the page, including headers and footers, as positioned editable OCR text.',
   'pdf-text': 'Rebuild selectable PDF text; if a page is a scan, run local OCR and export editable text. Layout may change.',
+  'native-office': 'Make a byte-for-byte copy of the original Office file without rendering or flattening it. Slides, cells, formulas, charts, styles, and embedded objects remain in their original native package; no conversion or OCR is performed.',
   'ocr-pdf': 'Recognize scanned pages and add a hidden, searchable text layer.',
   'ocr-image': 'Read text from an image and edit or export the result.',
 };
@@ -270,6 +274,7 @@ async function convertOnSelfHostedServer({ file, files = [file], tool, baseUrl, 
   const targetByTool = {
     'image-pdf': 'pdf', 'word-pdf': 'pdf', 'text-pdf': 'pdf', 'pdf-image': 'jpg',
     'pdf-png': 'png', 'pdf-visual-docx': 'visual-docx', 'pdf-text': 'docx', 'ocr-pdf': 'searchable-pdf', 'ocr-image': 'txt',
+    'native-office': 'native',
   };
   const target = targetByTool[tool.id];
   if (!target) throw new Error('This conversion is not supported by the self-hosted engine.');

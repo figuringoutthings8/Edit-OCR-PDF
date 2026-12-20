@@ -193,7 +193,10 @@ def _clean_and_ocr_page(image_path: Path, language: str, dpi: int):
         neutral = (roi_rgb.max(axis=2).astype(np.int16) - roi_rgb.min(axis=2).astype(np.int16)) < 55
         core = (roi_gray < 110) & neutral
         mask[top:bottom, left:right] = np.maximum(mask[top:bottom, left:right], core.astype(np.uint8) * 255)
+    # Remove the antialiased edge pixels just outside the dark text cores so the OCR overlay
+    # does not look doubled; keep this to a one-pixel fringe to avoid damaging nearby artwork.
     if np.any(mask):
+        mask = cv2.dilate(mask, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3)), iterations=1)
         clean_bgr = cv2.inpaint(cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR), mask, 3, cv2.INPAINT_TELEA)
         cleaned = cv2.cvtColor(clean_bgr, cv2.COLOR_BGR2RGB)
     else:

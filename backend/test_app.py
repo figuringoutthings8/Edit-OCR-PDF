@@ -32,7 +32,7 @@ def test_ocrmypdf_pdf_check_works_with_current_pikepdf_api(tmp_path):
     assert check_pdf(source) is True
 
 
-def test_pdf_page_sizes_use_visible_cropbox_and_rotation(tmp_path):
+def test_pdf_page_sizes_use_full_mediabox_and_rotation_to_keep_edge_padding(tmp_path):
     source = tmp_path / "source.pdf"
     pdf = converter.canvas.Canvas(str(source), pagesize=(600, 800))
     pdf.drawString(40, 760, "Visible page")
@@ -44,7 +44,7 @@ def test_pdf_page_sizes_use_visible_cropbox_and_rotation(tmp_path):
         document.pages[0].obj["/Rotate"] = 90
         document.save(cropped)
 
-    assert converter.get_pdf_page_sizes_pt(cropped) == [(740.0, 560.0)]
+    assert converter.get_pdf_page_sizes_pt(cropped) == [(800.0, 600.0)]
 
 
 def test_rendered_page_sort_is_numeric_not_lexical(tmp_path):

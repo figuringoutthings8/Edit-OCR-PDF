@@ -41,7 +41,7 @@ const toolDescriptions = {
   'text-pdf': 'Turn plain text or Markdown into a PDF.',
   'pdf-image': 'Export every PDF page as a high-resolution JPG.',
   'pdf-png': 'Lossless PNG page renders at 200 DPI; unlike JPG, PNG adds no compression artifacts.',
-  'pdf-visual-docx': 'Convert PDFs, Office documents, spreadsheets, presentations, images, and text files into a page-faithful Word copy. Preserve rendered page size, padding, margins, letterhead, logos, watermarks, signatures, and images as artwork; keep the letter body and recognized dates editable with OCR.',
+  'pdf-visual-docx': 'Convert PDFs, Office documents, spreadsheets, presentations, images, and text files into a page-faithful Word copy. Preserve rendered page size, padding, margins, logos, watermarks, signatures, and images as artwork; reconstruct confidently recognized text throughout the page, including headers and footers, as positioned editable OCR text.',
   'pdf-text': 'Rebuild selectable PDF text; if a page is a scan, run local OCR and export editable text. Layout may change.',
   'ocr-pdf': 'Recognize scanned pages and add a hidden, searchable text layer.',
   'ocr-image': 'Read text from an image and edit or export the result.',

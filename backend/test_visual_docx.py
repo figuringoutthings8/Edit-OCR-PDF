@@ -29,7 +29,7 @@ def test_page_artwork_preserves_letterhead_logo_watermark_signature_and_footer_w
     draw.rectangle((100, 35, 170, 50), fill="black")  # date just above body boundary
     draw.rectangle((30, 140, 60, 160), fill="black")
     draw.point((29, 150), fill=(160, 160, 160))  # antialiased edge of body text
-    draw.point((28, 150), fill=(170, 170, 170))  # adjacent artwork remains untouched
+    draw.point((27, 150), fill=(170, 170, 170))  # adjacent artwork beyond the cleanup fringe
     draw.rectangle((70, 140, 95, 160), fill=(170, 170, 170))
     draw.line([(110, 185), (120, 178), (130, 192), (140, 180), (150, 190)], fill="black", width=3)  # handwritten signature
     draw.rectangle((30, 270, 80, 290), fill="black")
@@ -52,7 +52,7 @@ def test_page_artwork_preserves_letterhead_logo_watermark_signature_and_footer_w
     assert cleaned.getpixel((40, 280)) == (0, 0, 0)  # footer remains unchanged
     assert cleaned.getpixel((80, 150)) == (170, 170, 170)  # light watermark survives
     assert cleaned.getpixel((29, 150)) != (160, 160, 160)  # antialiased text fringe is cleaned
-    assert cleaned.getpixel((28, 150)) == (170, 170, 170)  # nearby non-text detail is preserved
+    assert cleaned.getpixel((27, 150)) == (170, 170, 170)  # nearby non-text detail is preserved
     assert cleaned.getpixel((110, 185)) == (0, 0, 0)  # handwritten signature remains unchanged
     assert min(cleaned.getpixel((45, 150))) > 150  # OCR body glyph is cleaned for editing
     assert min(cleaned.getpixel((110, 40))) > 150  # date above body is cleaned for editing

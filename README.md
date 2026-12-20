@@ -2,7 +2,7 @@
 
 Paperflow provides a browser interface and a self-hosted document-processing backend. Its Render deployment serves both from one Render Free service and runs the open-source engines there: LibreOffice for office documents, OCRmyPDF + Tesseract for OCR/searchable PDFs, Poppler for PDF rendering/text extraction, and Pillow/img2pdf for images. It does not send documents to third-party conversion or OCR providers.
 
-The English OCR worker and language model are included in the browser build. Dependency packages and base images are downloaded when building; document processing itself runs locally in the browser or on the server you configure.
+The English OCR worker and language model are included in the browser build. Dependency packages and base images are downloaded when building; document processing itself runs locally in the browser or on the server you configure. Paperflow does not keep a conversion history or save document contents in browser storage.
 
 ## Run the complete stack yourself
 
@@ -13,7 +13,7 @@ cp .env.example .env
 docker compose up --build -d
 ```
 
-Open **http://127.0.0.1:8080** and use the **Engine** control. If you set `PAPERFLOW_API_KEY` in `.env`, enter that same key in the Engine panel. On loopback the key is optional; do not expose an unauthenticated endpoint to the public internet. The API is private behind the frontend container. Uploaded files are put in a temporary job folder and removed after the response. See `.env.example` to tune upload size, timeouts, OCR languages, and worker concurrency.
+Open **http://127.0.0.1:8080** and use the **Engine** control. If you set `PAPERFLOW_API_KEY` in `.env`, enter that same key in the Engine panel. The API is private behind the frontend container. Uploaded files are put in a temporary job folder and removed after the response. See `.env.example` to tune upload size, timeouts, OCR languages, and worker concurrency.
 
 ## Deploy the complete app on Render Free (one service)
 
@@ -25,7 +25,9 @@ The Render Blueprint builds the React interface and the self-hosted Python conve
 
 The Blueprint uses Render's **Free** plan with resource limits: 10 MB combined uploads, one conversion at a time, up to 5 scanned images per PDF, at most 5 PDF pages (including visual DOCX), 12 megapixels per image, and 300-DPI visual Word rendering. Keep these settings for Free; they reduce, but cannot eliminate, memory and timeout failures. OCR works for small documents. Render Free has 512 MB RAM, limited CPU and ephemeral storage, spins down after 15 minutes without traffic, and can take about a minute to wake. No persistent disk is used; temporary job files are deleted after responses. See [Render Free limits](https://render.com/docs/free) and [compute plans](https://render.com/docs/compute-plans).
 
-The service does not require `PAPERFLOW_API_KEY` because the UI and backend share one origin and the Render Blueprint intentionally leaves authentication unset. Treat the service URL as public: anyone who finds it can submit jobs, within the listed limits. Do not add a secret to the frontend build; browser-delivered secrets are not private.
+The Render service has no sign-in: anyone with its URL can submit jobs, within the listed limits. Documents are processed on Render for server-engine conversions, but are written only to a temporary per-job folder and deleted after the response is sent; failed jobs also clean up their temporary folder. API responses are marked `no-store`, and conversion error logs do not record uploaded file names. Render uses ephemeral storage with no persistent disk configured.
+
+Paperflow does not save uploaded files, extracted text, conversion results, recent-file history, engine settings, or API keys in browser storage. Active file and result data live only in the open page and are cleared when you download the result; refreshing or closing the page discards any remaining in-memory work. Settings you enter in the Engine panel are also cleared on refresh. The downloaded output remains in your device's Downloads folder because you chose to save it; delete that file yourself if you no longer want it.
 
 For local Docker Compose use, follow the section above. Cloudflare or another static host is not required for the Render deployment.
 

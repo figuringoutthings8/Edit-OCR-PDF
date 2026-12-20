@@ -59,6 +59,47 @@ def test_image_is_embedded_into_pdf_without_external_api():
     assert response.content.startswith(b"%PDF-")
 
 
+def test_conversion_job_files_are_removed_after_download_and_response_is_not_cached(monkeypatch, tmp_path):
+    job_dir = tmp_path / "paperflow-private-job"
+    job_dir.mkdir()
+    monkeypatch.setattr(converter.tempfile, "mkdtemp", lambda prefix: str(job_dir))
+    buffer = BytesIO()
+    PILImage.new("RGB", (16, 16), (255, 0, 0)).save(buffer, format="PNG")
+
+    response = client.post(
+        "/api/convert",
+        files={"file": ("private-scan.png", buffer.getvalue(), "image/png")},
+        data={"target": "pdf"},
+    )
+
+    assert response.status_code == 200
+    assert response.content.startswith(b"%PDF-")
+    assert response.headers["cache-control"] == "no-store, private, max-age=0"
+    assert response.headers["pragma"] == "no-cache"
+    assert not job_dir.exists()
+
+
+def test_failed_conversion_removes_temp_files_without_logging_filename(monkeypatch, tmp_path, capsys):
+    job_dir = tmp_path / "paperflow-failed-job"
+    job_dir.mkdir()
+    monkeypatch.setattr(converter.tempfile, "mkdtemp", lambda prefix: str(job_dir))
+
+    def fail_conversion(*args, **kwargs):
+        raise RuntimeError("synthetic conversion failure")
+
+    monkeypatch.setattr(converter, "convert", fail_conversion)
+    response = client.post(
+        "/api/convert",
+        files={"file": ("private-name.txt", b"sensitive text", "text/plain")},
+        data={"target": "pdf"},
+    )
+
+    assert response.status_code == 500
+    assert "Temporary job files were removed" in response.json()["detail"]
+    assert not job_dir.exists()
+    assert "private-name.txt" not in capsys.readouterr().out
+
+
 def test_images_to_pdf_merges_each_page_in_selected_order(monkeypatch, tmp_path):
     sources = [tmp_path / "001-front.png", tmp_path / "002-back.png"]
     for source in sources:

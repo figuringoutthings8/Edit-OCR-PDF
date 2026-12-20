@@ -25,7 +25,6 @@ from fastapi.staticfiles import StaticFiles
 from PIL import Image as PILImage
 from reportlab.lib.pagesizes import A4
 from reportlab.pdfgen import canvas
-from starlette.background import BackgroundTask
 from faithful_docx import pdf_to_faithful_docx as build_faithful_docx
 
 APP_NAME = "Paperflow Self-Hosted Converter"
@@ -61,8 +60,31 @@ app.add_middleware(
 job_slots = asyncio.Semaphore(MAX_CONCURRENT_JOBS)
 
 
+@app.middleware("http")
+async def prevent_api_caching(request: Request, call_next):
+    response = await call_next(request)
+    if request.url.path.startswith("/api/"):
+        response.headers["Cache-Control"] = "no-store, private, max-age=0"
+        response.headers["Pragma"] = "no-cache"
+    return response
+
+
 class ConversionError(Exception):
     """An expected, user-correctable conversion failure."""
+
+
+class TemporaryFileResponse(FileResponse):
+    """Stream a conversion result and remove its temporary job folder in all cases."""
+
+    def __init__(self, path: Path, *, cleanup_dir: Path, **kwargs):
+        super().__init__(path, **kwargs)
+        self.cleanup_dir = cleanup_dir
+
+    async def __call__(self, scope, receive, send):
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            shutil.rmtree(self.cleanup_dir, ignore_errors=True)
 
 
 def verify_api_key(provided: str | None) -> None:
@@ -511,6 +533,7 @@ async def convert_endpoint(
             raise HTTPException(status_code=422, detail=f"OCR language must be selected from the server's configured models: {', '.join(sorted(installed_langs))}.")
 
     job_dir = Path(tempfile.mkdtemp(prefix="paperflow-"))
+    response_owns_job = False
     sources: list[Path] = []
     try:
         total = 0
@@ -550,28 +573,37 @@ async def convert_endpoint(
             except ConversionError as exc:
                 raise HTTPException(status_code=422, detail=str(exc)) from exc
             except Exception as exc:
-                # Keep stack traces on the server only; never return paths or internals.
-                print(f"Conversion failure ({original_name} -> {target}): {type(exc).__name__}: {exc}", flush=True)
-                raise HTTPException(status_code=500, detail="The self-hosted conversion engine failed. Check the server log for details.") from exc
+                # Avoid logging uploaded names, content, or raw engine details.
+                print(f"Conversion failure (target={target}): {type(exc).__name__}", flush=True)
+                raise HTTPException(status_code=500, detail="The self-hosted conversion engine failed. Temporary job files were removed.") from exc
         media = "application/zip" if output.suffix == ".zip" else {
             "pdf": "application/pdf", "docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
             "txt": "text/plain; charset=utf-8", "jpg": "image/jpeg", "png": "image/png",
         }.get(output.suffix.lower().lstrip("."), "application/octet-stream")
-        return FileResponse(
+        response = TemporaryFileResponse(
             output,
+            cleanup_dir=job_dir,
             media_type=media,
             filename=output.name,
-            background=BackgroundTask(shutil.rmtree, job_dir, ignore_errors=True),
-            headers={"X-Conversion-Engine": "Paperflow-self-hosted", "X-Content-Type-Options": "nosniff"},
+            headers={
+                "X-Conversion-Engine": "Paperflow-self-hosted",
+                "X-Content-Type-Options": "nosniff",
+                "Cache-Control": "no-store, private, max-age=0",
+                "Pragma": "no-cache",
+            },
         )
+        response_owns_job = True
+        return response
     except HTTPException:
         shutil.rmtree(job_dir, ignore_errors=True)
         raise
     except Exception as exc:
         shutil.rmtree(job_dir, ignore_errors=True)
-        print(f"Upload failure ({original_name}): {type(exc).__name__}: {exc}", flush=True)
+        print(f"Upload failure: {type(exc).__name__}", flush=True)
         raise HTTPException(status_code=500, detail="Upload or conversion failed.") from exc
     finally:
+        if not response_owns_job:
+            shutil.rmtree(job_dir, ignore_errors=True)
         await form.close()
 
 

@@ -21,6 +21,28 @@ def fake_ocr_data(text="OCR transcript words"):
     }
 
 
+def test_visual_docx_preserves_native_docx_package_without_pdf_flattening(tmp_path, monkeypatch):
+    source = tmp_path / "native.docx"
+    source.write_bytes(b"original docx package")
+    copied = tmp_path / "native-editable.docx"
+    calls = []
+
+    def copy_native(src, dst):
+        calls.append((src, dst))
+        Path(dst).write_bytes(Path(src).read_bytes())
+
+    monkeypatch.setattr(converter.shutil, "copy2", copy_native)
+    monkeypatch.setattr(converter, "office_convert", lambda *_args: pytest.fail("DOCX must not be flattened"))
+    monkeypatch.setattr(converter, "pdf_to_visual_docx", lambda *_args: pytest.fail("OCR overlay must not run for native DOCX"))
+
+    output, metadata = converter.convert(source, tmp_path, "visual-docx", 300, "eng", False)
+
+    assert output == copied
+    assert output.read_bytes() == source.read_bytes()
+    assert metadata is None
+    assert calls == [(source, copied)]
+
+
 def test_page_artwork_preserves_letterhead_logo_watermark_signature_and_footer_with_editable_date(tmp_path, monkeypatch):
     raster = Image.new("RGB", (200, 300), "white")
     draw = ImageDraw.Draw(raster)

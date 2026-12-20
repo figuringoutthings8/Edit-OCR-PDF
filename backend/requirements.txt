@@ -8,4 +8,4 @@ python-docx==1.1.2
 opencv-python-headless==4.11.0.86
 reportlab==4.4.1
 pdf2docx==0.5.8
-ocrmypdf==16.10.4
+ocrmypdf==17.15.1

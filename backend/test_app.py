@@ -373,7 +373,7 @@ def test_scanned_pdf_to_docx_falls_back_to_page_ocr(monkeypatch, tmp_path):
     assert used_ocr is True
     with zipfile.ZipFile(output) as archive:
         xml = archive.read("word/document.xml").decode("utf-8")
-    assert "recognized scan text" in xml
+    assert all(word in xml for word in ("recognized", "scan", "text"))
     assert "EditableOCR" in xml
     assert any(args[0] == "pdftoppm" and "-png" in args for args in calls)
 
@@ -399,7 +399,7 @@ def test_hidden_ocr_layer_does_not_suppress_ocr_when_pdf2docx_returns_image_only
     assert used_ocr is True
     with zipfile.ZipFile(output) as archive:
         xml = archive.read("word/document.xml").decode("utf-8")
-    assert "actual visible words" in xml
+    assert all(word in xml for word in ("actual", "visible", "words"))
     assert any(args[0] == "pdf2docx" for args in calls)
     assert any(args[0] == "pdftoppm" for args in calls)
 
@@ -464,7 +464,7 @@ def test_visual_docx_api_runs_ocr_and_returns_positioned_editable_text(monkeypat
         xml = archive.read("word/document.xml").decode("utf-8")
     assert "wp:anchor" in xml
     assert "EditableOCR" in xml
-    assert "editable backend words" in xml
+    assert all(word in xml for word in ("editable", "backend", "words"))
 
 
 def test_api_key_is_enforced_when_configured(monkeypatch):

@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { unzipSync } from 'fflate';
-import { cleanOcrGlyphs, fitPageToWordLimits, makePositionedPdfDocx } from '../src/visualDocx.js';
+import { cleanOcrGlyphs, fitPageToWordLimits, makePositionedPdfDocx, pdfViewportPixelsToPoints } from '../src/visualDocx.js';
 
 const onePixelPng = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/RZsAAAAASUVORK5CYII=', 'base64');
 
@@ -24,6 +24,11 @@ class MockCanvas {
   }
   toBlob(callback) { callback(new Blob([onePixelPng], { type: 'image/png' })); }
 }
+
+test('converts PDF.js scale-one viewport CSS pixels to physical PDF points', () => {
+  assert.equal(pdfViewportPixelsToPoints(96), 72);
+  assert.equal(pdfViewportPixelsToPoints(816), 612);
+});
 
 test('fits portrait, landscape, and oversized pages uniformly without changing edge-padding proportions', () => {
   const cases = [[600, 800], [1200, 500], [2200, 1000], [1000, 2500]];
@@ -68,7 +73,7 @@ test('creates a valid page-artwork DOCX with positioned editable OCR text', asyn
     numPages: 1,
     async getPage() {
       return {
-        getViewport: ({ scale }) => ({ width: 72 * scale, height: 72 * scale }),
+        getViewport: ({ scale }) => ({ width: 816 * scale, height: 1056 * scale }),
         render: () => ({ promise: Promise.resolve() }),
       };
     },
@@ -77,7 +82,7 @@ test('creates a valid page-artwork DOCX with positioned editable OCR text', asyn
     async recognize(_canvas, _options, output) {
       assert.equal(output.blocks, true);
       return { data: { blocks: [{ paragraphs: [{ lines: [{ words: [{
-        text: 'Editable', confidence: 98, bbox: { x0: 8, y0: 50, x1: 42, y1: 62 },
+        text: 'Editable', confidence: 98, bbox: { x0: 80, y0: 600, x1: 420, y1: 720 },
       }] }] }] }] } };
     },
     async terminate() { terminated = true; },
@@ -95,4 +100,6 @@ test('creates a valid page-artwork DOCX with positioned editable OCR text', asyn
   assert.match(xml, /<wp:anchor/);
   assert.match(xml, /<w:txbxContent>/);
   assert.match(xml, /Editable/);
+  assert.match(xml, /<w:pgSz[^>]+w="12240"[^>]+h="15840"/);
+  assert.match(xml, /<wp:extent cx="7772400" cy="10058400"\/>/);
 });

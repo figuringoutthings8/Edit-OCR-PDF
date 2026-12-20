@@ -181,18 +181,22 @@ def get_pdf_page_count(source: Path, out_dir: Path) -> int:
 
 
 def get_pdf_page_sizes_pt(source: Path) -> list[tuple[float, float]]:
-    """Read full-sheet MediaBox dimensions, including rotation, to retain edge padding."""
+    """Read each full MediaBox in physical points, resolving inherited rotation and page boxes."""
     try:
         with pikepdf.open(source) as pdf:
             sizes = []
             for page in pdf.pages:
-                box = page.obj.get("/MediaBox", page.obj.get("/CropBox"))
+                # MediaBox and Rotate are inheritable page-tree attributes; page properties resolve them.
+                box = page.mediabox
+                if box is None:
+                    box = page.cropbox
                 x0, y0, x1, y1 = (float(value) for value in box)
-                width, height = abs(x1 - x0), abs(y1 - y0)
-                rotation = int(page.obj.get("/Rotate", 0)) % 360
+                user_unit = float(page.obj.get("/UserUnit", 1))
+                width, height = abs(x1 - x0) * user_unit, abs(y1 - y0) * user_unit
+                rotation = int(page.rotation or 0) % 360
                 if rotation in {90, 270}:
                     width, height = height, width
-                if width <= 0 or height <= 0:
+                if width <= 0 or height <= 0 or not math.isfinite(width + height):
                     return []
                 sizes.append((width, height))
             return sizes

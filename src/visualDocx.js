@@ -30,14 +30,15 @@ export function estimatedTextWidthEm(text) {
   return Math.max(units, 1);
 }
 
-export function fitOcrWordBox(box, renderScale, pageScale, pageWidthPt, pageHeightPt) {
+export function fitOcrWordBox(box, renderScale, pageScale, pageWidthPt, pageHeightPt, lineFontSizeCap = null) {
   const x = Math.min(Math.max(0, pdfViewportPixelsToPoints(box.left / renderScale) * pageScale), Math.max(0, pageWidthPt - 1));
   const y = Math.min(Math.max(0, pdfViewportPixelsToPoints(box.top / renderScale) * pageScale), Math.max(0, pageHeightPt - 1));
   const sourceWidth = Math.max(1, pdfViewportPixelsToPoints((box.right - box.left) / renderScale));
   const sourceHeight = Math.max(1, pdfViewportPixelsToPoints((box.bottom - box.top) / renderScale));
   const width = Math.max(1, Math.min(sourceWidth * pageScale, pageWidthPt - x));
+  const heightLimit = lineFontSizeCap ?? sourceHeight * 0.76;
   const fontSize = Math.max(0.5, Math.min(
-    24, sourceHeight * 0.76, sourceWidth / estimatedTextWidthEm(box.text) * 0.96,
+    24, heightLimit, sourceWidth / estimatedTextWidthEm(box.text) * 0.96,
   ) * pageScale);
   const height = Math.max(sourceHeight * pageScale + 2 * pageScale, fontSize * 1.4);
   return { x, y, width, height, fontSize };
@@ -63,6 +64,8 @@ export function cleanOcrGlyphs(canvas, words) {
     row.height = Math.max(row.height, wordHeight);
   }
   const dateWords = new Set(rows.filter(row => DATE_LINE_RE.test(row.words.sort((a, b) => a.bbox.x0 - b.bbox.x0).map(word => word.text).join(' '))).flatMap(row => row.words));
+  const lineIndexByWord = new Map();
+  rows.forEach((row, index) => row.words.forEach(word => lineIndexByWord.set(word, index)));
   // Preserve letterhead, logos, watermarks, signatures, and footer details as raster artwork.
   const accepted = candidates.filter(word => dateWords.has(word) || (word.bbox.y0 >= height * 0.16 && word.bbox.y1 <= height * 0.94));
   const positioned = [];
@@ -108,7 +111,7 @@ export function cleanOcrGlyphs(canvas, words) {
       for (let c = 0; c < 3; c++) image.data[i + c] = background[c];
     }
     const color = ink[0].length ? ink.map(channel => Math.round(median(channel)).toString(16).padStart(2, '0')).join('').toUpperCase() : '202020';
-    positioned.push({ text: word.text.trim(), left, top, right, bottom, color: color || '202020' });
+    positioned.push({ text: word.text.trim(), left, top, right, bottom, color: color || '202020', lineIndex: lineIndexByWord.get(word) ?? positioned.length });
   }
   context.putImageData(image, 0, 0);
   return positioned;
@@ -157,6 +160,15 @@ export async function makePositionedPdfDocx(file, onProgress, {
       const [pageWidthPt, pageHeightPt] = fitPageToWordLimits(sourcePageWidthPt, sourcePageHeightPt);
       // This ratio is only the uniform Word-size cap; CSS-pixel-to-point conversion is already done.
       const pageScale = pageWidthPt / sourcePageWidthPt;
+      const lineGlyphHeights = new Map();
+      boxes.forEach(box => {
+        const heights = lineGlyphHeights.get(box.lineIndex) || [];
+        heights.push(pdfViewportPixelsToPoints((box.bottom - box.top) / scale));
+        lineGlyphHeights.set(box.lineIndex, heights);
+      });
+      const lineFontCaps = new Map([...lineGlyphHeights].map(([lineIndex, heights]) => [
+        lineIndex, median(heights) * 0.76,
+      ]));
       const children = [new ImageRun({
         data: imageBytes, type: 'png', transformation: { width: pageWidthPt * 96 / 72, height: pageHeightPt * 96 / 72 },
         floating: {
@@ -167,7 +179,7 @@ export async function makePositionedPdfDocx(file, onProgress, {
         },
       })];
       boxes.forEach((box, boxIndex) => {
-        const fitted = fitOcrWordBox(box, scale, pageScale, pageWidthPt, pageHeightPt);
+        const fitted = fitOcrWordBox(box, scale, pageScale, pageWidthPt, pageHeightPt, lineFontCaps.get(box.lineIndex));
         children.push(new Textbox({
           style: {
             position: 'absolute', left: `${fitted.x.toFixed(2)}pt`, top: `${fitted.y.toFixed(2)}pt`,

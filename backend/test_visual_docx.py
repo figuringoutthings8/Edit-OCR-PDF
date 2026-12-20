@@ -46,7 +46,7 @@ def test_page_artwork_preserves_letterhead_logo_watermark_signature_and_footer_w
 
     cleaned, lines = visual_converter._clean_and_ocr_page(page, "eng", 300)
 
-    assert [text for _, text, _ in lines] == ["12/01/2025", "BODYTEXT"]
+    assert [text for _, text, _, _ in lines] == ["12/01/2025", "BODYTEXT"]
     assert cleaned.getpixel((40, 30)) == (0, 0, 0)  # letterhead remains unchanged
     assert cleaned.getpixel((130, 20)) == (30, 100, 190)  # logo artwork remains unchanged
     assert cleaned.getpixel((40, 280)) == (0, 0, 0)  # footer remains unchanged
@@ -118,6 +118,34 @@ def test_visual_docx_normalizes_supported_inputs_to_pdf_before_ocr(tmp_path, mon
         assert calls and calls[0][0] == adapter
     else:
         assert calls == []
+
+
+def test_lines_in_the_same_ocr_paragraph_share_a_consistent_font_size(tmp_path, monkeypatch):
+    source = tmp_path / "paragraph.pdf"
+    source.write_bytes(b"mock source")
+    page = tmp_path / "paragraph.png"
+    Image.new("RGB", (600, 900), "white").save(page)
+    paragraph_key = (1, 1)
+    lines = [
+        ((80, 150, 500, 174), "First line", "202020", paragraph_key),
+        ((80, 185, 300, 209), "Second line", "202020", paragraph_key),
+    ]
+    monkeypatch.setattr(visual_converter, "_clean_and_ocr_page", lambda *_args: (Image.new("RGB", (600, 900), "white"), lines))
+
+    output = visual_converter.pdf_to_faithful_docx(source, [page], tmp_path, 300, "eng", page_sizes_pt=[(144, 216)])
+    with ZipFile(output) as archive:
+        root = ET.fromstring(archive.read("word/document.xml"))
+    ns = {
+        "w": "http://schemas.openxmlformats.org/wordprocessingml/2006/main",
+        "v": "urn:schemas-microsoft-com:vml",
+    }
+    font_sizes = [node.get(f"{{{ns['w']}}}val") for node in root.findall(".//w:txbxContent//w:sz", ns)]
+    assert len(font_sizes) == 2
+    assert font_sizes[0] == font_sizes[1]
+    shapes = root.findall(".//v:shape", ns)
+    styles = [shape.get("style") for shape in shapes if shape.get("id", "").startswith("EditableOCR")]
+    assert len(styles) == 2
+    assert all("margin-left:19.200pt" in style for style in styles)
 
 
 def test_faithful_docx_keeps_each_mixed_dimension_page_full_bleed(tmp_path, monkeypatch):

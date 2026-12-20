@@ -69,6 +69,22 @@ test('keeps header and footer OCR as page artwork while retaining body OCR as ed
   assert.deepEqual(editable.map(word => word.text), ['5', 'January', '2025', 'Body text']);
 });
 
+test('groups OCR words by line for consistent type sizing while preserving line-specific positions', () => {
+  const canvas = new MockCanvas(); canvas.width = 400; canvas.height = 400;
+  const words = cleanOcrGlyphs(canvas, [
+    { text: 'This', confidence: 99, bbox: { x0: 67, y0: 100, x1: 88, y1: 116 } },
+    { text: 'is', confidence: 99, bbox: { x0: 91, y0: 101, x1: 100, y1: 115 } },
+    { text: 'next', confidence: 99, bbox: { x0: 67, y0: 130, x1: 90, y1: 146 } },
+  ]);
+  assert.equal(words[0].lineIndex, words[1].lineIndex);
+  assert.notEqual(words[0].lineIndex, words[2].lineIndex);
+  const fittedThis = fitOcrWordBox(words[0], 0.75, 1, 300, 300, 8.5);
+  const fittedIs = fitOcrWordBox(words[1], 0.75, 1, 300, 300, 8.5);
+  assert.equal(fittedThis.fontSize, 8.5);
+  assert.equal(fittedIs.fontSize, 8.5);
+  assert.notEqual(fittedThis.x, fittedIs.x);
+});
+
 test('removes antialiased original glyph pixels to prevent a shadow after OCR text is edited', () => {
   const canvas = new MockCanvas(); canvas.width = 100; canvas.height = 100;
   const setPixel = (x, y, rgb) => canvas.pixels.set([...rgb, 255], (y * canvas.width + x) * 4);

@@ -96,7 +96,7 @@ def _estimated_text_width_em(text: str) -> float:
     return max(units, 1.0)
 
 
-def fit_ocr_textbox(box, text, page_width_pt, page_height_pt, image_width_px, image_height_px):
+def fit_ocr_textbox(box, text, page_width_pt, page_height_pt, image_width_px, image_height_px, font_size_cap=None):
     """Fit an editable OCR line to its measured source bounds and keep it inside the page."""
     x_px, y_px, right_px, bottom_px = box
     scale_x = page_width_pt / image_width_px
@@ -110,15 +110,18 @@ def fit_ocr_textbox(box, text, page_width_pt, page_height_pt, image_width_px, im
     # that measured height. Also constrain by actual line width so long OCR strings never run off-page.
     height_limit = glyph_height_pt * 0.76
     width_limit = available_width_pt / _estimated_text_width_em(text) * 0.96
-    font_size = max(0.5, min(24.0, height_limit, width_limit))
+    caps = [24.0, height_limit, width_limit]
+    if font_size_cap is not None:
+        caps.append(font_size_cap)
+    font_size = max(0.5, min(caps))
     width = available_width_pt
     height = max(font_size * 1.25, glyph_height_pt + 1)
     return x, y, width, height, font_size
 
 
-def _add_textbox(paragraph, shape_id, box, text, page_width_pt, page_height_pt, image_width_px, image_height_px, color):
+def _add_textbox(paragraph, shape_id, box, text, page_width_pt, page_height_pt, image_width_px, image_height_px, color, font_size_cap=None):
     x, y, width, height, font_size = fit_ocr_textbox(
-        box, text, page_width_pt, page_height_pt, image_width_px, image_height_px
+        box, text, page_width_pt, page_height_pt, image_width_px, image_height_px, font_size_cap
     )
     is_heading = len(text) >= 7 and text.upper() == text and any(ch.isalpha() for ch in text)
 
@@ -220,7 +223,7 @@ def _clean_and_ocr_page(image_path: Path, language: str, dpi: int):
         if not is_body and not DATE_LINE_RE.search(text):
             continue
         word_boxes.extend((word[0], word[1], word[2], word[3]) for word in words)
-        editable_lines.append((words, (x0, y0, x1, y1), text))
+        editable_lines.append((key[:2], words, (x0, y0, x1, y1), text))
 
     mask = np.zeros((height, width), dtype=np.uint8)
     for x0, y0, x1, y1 in word_boxes:
@@ -250,7 +253,7 @@ def _clean_and_ocr_page(image_path: Path, language: str, dpi: int):
         cleaned = rgb
 
     lines = []
-    for _words, (x0, y0, x1, y1), text in editable_lines:
+    for paragraph_key, _words, (x0, y0, x1, y1), text in editable_lines:
         # Use a near-black sample from the original glyph pixels, falling back to a print-like charcoal.
         patch = rgb[max(0, y0):min(height, y1), max(0, x0):min(width, x1)]
         dark = patch[(patch.max(axis=2) < 150) & ((patch.max(axis=2).astype(np.int16) - patch.min(axis=2).astype(np.int16)) < 55)] if patch.size else np.empty((0, 3))
@@ -258,7 +261,7 @@ def _clean_and_ocr_page(image_path: Path, language: str, dpi: int):
             color = "".join(f"{int(v):02X}" for v in np.median(dark, axis=0))
         else:
             color = "202020"
-        lines.append(((x0, y0, x1, y1), text, color))
+        lines.append(((x0, y0, x1, y1), text, color, paragraph_key))
     return Image.fromarray(cleaned), lines
 
 
@@ -303,9 +306,17 @@ def pdf_to_faithful_docx(
         _float_picture_behind(paragraph.add_run(), clean_path, page_width, page_height)
         page_width_pt = page_width.pt
         page_height_pt = page_height.pt
-        for box, text, color in lines:
+        paragraph_sizes = {}
+        for box, text, _color, paragraph_key in lines:
+            candidate = fit_ocr_textbox(box, text, page_width_pt, page_height_pt, px_width, px_height)[-1]
+            paragraph_sizes.setdefault(paragraph_key, []).append(candidate)
+        paragraph_sizes = {key: min(sizes) for key, sizes in paragraph_sizes.items()}
+        for box, text, color, paragraph_key in lines:
             shape_id += 1
-            _add_textbox(paragraph, shape_id, box, text, page_width_pt, page_height_pt, px_width, px_height, color)
+            _add_textbox(
+                paragraph, shape_id, box, text, page_width_pt, page_height_pt, px_width, px_height,
+                color, font_size_cap=paragraph_sizes[paragraph_key],
+            )
 
     output = out_dir / f"{source.stem}-editable.docx"
     document.save(output)

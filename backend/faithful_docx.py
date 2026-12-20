@@ -75,16 +75,51 @@ def _float_picture_behind(run, image_path, width, height):
     inline.getparent().replace(inline, anchor)
 
 
-def _add_textbox(paragraph, shape_id, box, text, page_width_pt, page_height_pt, image_width_px, image_height_px, color):
+def _estimated_text_width_em(text: str) -> float:
+    """Conservatively estimate Arial's advance so OCR text cannot spill past its source line."""
+    narrow = set("ilI.,:;!'|`\u00a1\u00a6")
+    wide = set("MW@%&")
+    units = 0.0
+    for char in text:
+        if char.isspace():
+            units += 0.30
+        elif char in narrow:
+            units += 0.30
+        elif char in wide:
+            units += 0.82
+        elif char.isupper():
+            units += 0.66
+        elif char.isdigit():
+            units += 0.56
+        else:
+            units += 0.54
+    return max(units, 1.0)
+
+
+def fit_ocr_textbox(box, text, page_width_pt, page_height_pt, image_width_px, image_height_px):
+    """Fit an editable OCR line to its measured source bounds and keep it inside the page."""
     x_px, y_px, right_px, bottom_px = box
     scale_x = page_width_pt / image_width_px
     scale_y = page_height_pt / image_height_px
-    x = x_px * scale_x
-    y = max(0, y_px * scale_y - 1.5)
-    height_px = max(10, bottom_px - y_px)
-    font_size = max(6.5, min(24, height_px * scale_y * 1.28))
-    width = max(12, (right_px - x_px) * scale_x + 4, len(text) * font_size * 0.52 + 2)
-    height = max(font_size * 1.45, height_px * scale_y + 3)
+    x = min(max(0.0, x_px * scale_x), max(0.0, page_width_pt - 1))
+    y = min(max(0.0, y_px * scale_y), max(0.0, page_height_pt - 1))
+    glyph_height_pt = max(1.0, (bottom_px - y_px) * scale_y)
+    measured_width_pt = max(1.0, (right_px - x_px) * scale_x)
+    available_width_pt = max(1.0, min(measured_width_pt, page_width_pt - x))
+    # OCR word boxes include ascenders/descenders and line leading; the text em is about 76% of
+    # that measured height. Also constrain by actual line width so long OCR strings never run off-page.
+    height_limit = glyph_height_pt * 0.76
+    width_limit = available_width_pt / _estimated_text_width_em(text) * 0.96
+    font_size = max(0.5, min(24.0, height_limit, width_limit))
+    width = available_width_pt
+    height = max(font_size * 1.25, glyph_height_pt + 1)
+    return x, y, width, height, font_size
+
+
+def _add_textbox(paragraph, shape_id, box, text, page_width_pt, page_height_pt, image_width_px, image_height_px, color):
+    x, y, width, height, font_size = fit_ocr_textbox(
+        box, text, page_width_pt, page_height_pt, image_width_px, image_height_px
+    )
     is_heading = len(text) >= 7 and text.upper() == text and any(ch.isalpha() for ch in text)
 
     pict = OxmlElement("w:pict")

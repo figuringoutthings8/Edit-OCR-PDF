@@ -88,6 +88,7 @@ test('groups OCR words by line for consistent type sizing while preserving line-
 test('removes antialiased original glyph pixels to prevent a shadow after OCR text is edited', () => {
   const canvas = new MockCanvas(); canvas.width = 100; canvas.height = 100;
   const setPixel = (x, y, rgb) => canvas.pixels.set([...rgb, 255], (y * canvas.width + x) * 4);
+  for (let x = 15; x <= 40; x++) setPixel(x, 45, [240, 150, 90]); // colored watermark crossing the OCR box
   for (let y = 40; y < 50; y++) for (let x = 20; x < 30; x++) setPixel(x, y, [0, 0, 0]);
   setPixel(19, 45, [160, 160, 160]); // antialiased edge from the original printed glyph
   setPixel(18, 45, [170, 170, 170]); // outside the minimal cleanup fringe
@@ -95,6 +96,7 @@ test('removes antialiased original glyph pixels to prevent a shadow after OCR te
   cleanOcrGlyphs(canvas, [{ text: 'Body', confidence: 99, bbox: { x0: 20, y0: 40, x1: 30, y1: 50 } }]);
   const pixelAt = (x, y) => Array.from(canvas.pixels.slice((y * canvas.width + x) * 4, (y * canvas.width + x) * 4 + 3));
   assert.deepEqual(pixelAt(19, 45), [255, 255, 255]);
+  assert.deepEqual(pixelAt(30, 45), [240, 150, 90]);
   assert.deepEqual(pixelAt(18, 45), [170, 170, 170]);
 });
 

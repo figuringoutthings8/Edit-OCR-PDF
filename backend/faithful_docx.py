@@ -261,9 +261,23 @@ def _clean_and_ocr_page(image_path: Path, language: str, dpi: int):
         # antialiased pixels; disconnected watermarks, stamps, and other artwork stay intact.
         border = np.concatenate((roi_rgb[:1].reshape(-1, 3), roi_rgb[-1:].reshape(-1, 3), roi_rgb[:, :1].reshape(-1, 3), roi_rgb[:, -1:].reshape(-1, 3)))
         background = np.median(border, axis=0)
-        contrast = np.max(np.abs(roi_rgb - background), axis=2)
-        candidate = (contrast > 14).astype(np.uint8)
-        core = (contrast > 100).astype(np.uint8)
+        delta = background - roi_rgb
+        contrast = np.max(np.abs(delta), axis=2)
+        core_pixels = (contrast > 100)
+        if not np.any(core_pixels):
+            continue
+        ink_direction = np.median(delta[core_pixels], axis=0).astype(np.float32)
+        direction_length = float(np.linalg.norm(ink_direction))
+        if direction_length < 1:
+            continue
+        direction = ink_direction / direction_length
+        projection = np.sum(delta * direction, axis=2)
+        perpendicular = np.linalg.norm(delta - projection[:, :, None] * direction, axis=2)
+        # Only follow antialiased pixels whose color tracks the OCR ink. This keeps chromatic
+        # watermarks/stamps that touch glyphs from being absorbed into the text cleanup mask.
+        aligned = (projection > 14) & (perpendicular <= np.maximum(12, projection * 0.4))
+        candidate = ((contrast > 14) & aligned).astype(np.uint8)
+        core = ((contrast > 100) & aligned).astype(np.uint8)
         count, labels = cv2.connectedComponents(candidate, connectivity=8)
         if count > 1 and np.any(core):
             core_labels = np.unique(labels[core > 0])

@@ -45,7 +45,7 @@ OCR_LANGUAGES = os.getenv("OCR_LANGUAGES", "eng")
 API_KEY = os.getenv("PAPERFLOW_API_KEY", "").strip()
 CORS_ORIGINS = [x.strip() for x in os.getenv("CORS_ORIGINS", "http://localhost:5173,http://127.0.0.1:5173").split(",") if x.strip()]
 ALLOWED_INPUTS = {"pdf", "doc", "docx", "odt", "rtf", "txt", "md", "ppt", "pptx", "odp", "xls", "xlsx", "ods", "csv", "png", "jpg", "jpeg", "webp", "tif", "tiff", "bmp"}
-ALLOWED_TARGETS = {"pdf", "docx", "txt", "jpg", "png", "searchable-pdf", "visual-docx"}
+ALLOWED_TARGETS = {"pdf", "docx", "txt", "jpg", "png", "searchable-pdf", "visual-docx", "native"}
 OFFICE_EXTENSIONS = {"doc", "docx", "odt", "rtf", "ppt", "pptx", "odp", "xls", "xlsx", "ods", "csv"}
 IMAGE_EXTENSIONS = {"png", "jpg", "jpeg", "webp", "tif", "tiff", "bmp"}
 
@@ -441,6 +441,13 @@ def render_pdf(source: Path, out_dir: Path, target: str, dpi: int) -> Path:
 def convert(source: Path, out_dir: Path, target: str, dpi: int, language: str, use_ocr: bool) -> tuple[Path, str | None]:
     suffix = source.suffix.lower().lstrip(".")
     ocr_text: str | None = None
+    if target == "native":
+        if suffix not in OFFICE_EXTENSIONS:
+            raise ConversionError("Native package preservation is available only for Office documents, presentations, and spreadsheets.")
+        output = out_dir / f"{source.stem}-preserved.{suffix}"
+        shutil.copy2(source, output)
+        return output, None
+
     if target == "visual-docx":
         # A DOCX is already an editable Word document. Keep its native package intact:
         # converting it through PDF would flatten tables, styles, headers, footers,

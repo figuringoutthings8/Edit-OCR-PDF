@@ -2,6 +2,7 @@ from pathlib import Path
 from subprocess import CompletedProcess
 from zipfile import ZipFile
 
+import pytest
 from docx import Document as WordDocument
 from PIL import Image, ImageDraw
 
@@ -50,6 +51,40 @@ def test_page_artwork_preserves_letterhead_logo_watermark_signature_and_footer_w
     assert cleaned.getpixel((110, 185)) == (0, 0, 0)  # handwritten signature remains unchanged
     assert min(cleaned.getpixel((45, 150))) > 150  # OCR body glyph is cleaned for editing
     assert min(cleaned.getpixel((110, 40))) > 150  # date above body is cleaned for editing
+
+
+@pytest.mark.parametrize(
+    ("source_name", "adapter"),
+    [("letter.pdf", None), ("letter.docx", "office"), ("scan.png", "image"), ("letter.txt", "text")],
+)
+def test_visual_docx_normalizes_supported_inputs_to_pdf_before_ocr(tmp_path, monkeypatch, source_name, adapter):
+    source = tmp_path / source_name
+    source.write_bytes(b"sample input")
+    normalized_pdf = tmp_path / "normalized.pdf"
+    output = tmp_path / "result.docx"
+    calls = []
+
+    def make_pdf(input_path, out_dir, *args):
+        calls.append((adapter, input_path.suffix, args))
+        return normalized_pdf
+
+    if adapter == "office":
+        monkeypatch.setattr(converter, "office_convert", lambda path, out, target: make_pdf(path, out, target))
+    elif adapter == "image":
+        monkeypatch.setattr(converter, "image_to_pdf", lambda path, out: make_pdf(path, out))
+    elif adapter == "text":
+        monkeypatch.setattr(converter, "text_to_pdf", lambda path, out: make_pdf(path, out))
+    monkeypatch.setattr(converter, "get_pdf_page_count", lambda *_args: 1)
+    monkeypatch.setattr(converter, "pdf_to_visual_docx", lambda pdf, *_args: output if pdf == normalized_pdf or pdf == source else None)
+
+    converted, metadata = converter.convert(source, tmp_path, "visual-docx", 300, "eng", False)
+
+    assert converted == output
+    assert metadata is None
+    if adapter:
+        assert calls and calls[0][0] == adapter
+    else:
+        assert calls == []
 
 
 def test_visual_docx_keeps_page_raster_and_separates_editable_text(tmp_path, monkeypatch):

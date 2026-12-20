@@ -369,12 +369,29 @@ def render_pdf(source: Path, out_dir: Path, target: str, dpi: int) -> Path:
 def convert(source: Path, out_dir: Path, target: str, dpi: int, language: str, use_ocr: bool) -> tuple[Path, str | None]:
     suffix = source.suffix.lower().lstrip(".")
     ocr_text: str | None = None
+    if target == "visual-docx":
+        # Normalize every supported source into PDF first so the page's physical size,
+        # margins, and layout are rendered as artwork before OCR text is overlaid.
+        visual_source = source
+        if suffix in OFFICE_EXTENSIONS:
+            visual_source = office_convert(source, out_dir, "pdf")
+        elif suffix in IMAGE_EXTENSIONS:
+            visual_source = image_to_pdf(source, out_dir)
+        elif suffix in {"txt", "md"}:
+            visual_source = text_to_pdf(source, out_dir)
+        elif suffix != "pdf":
+            raise ConversionError(f"Visual Word export does not support .{suffix} input.")
+        page_count = get_pdf_page_count(visual_source, out_dir)
+        if page_count > MAX_PDF_PAGES:
+            raise ConversionError(f"This server limits documents to {MAX_PDF_PAGES} pages per job.")
+        if page_count > MAX_VISUAL_DOCX_PAGES:
+            raise ConversionError(f"Visual Word export is limited to {MAX_VISUAL_DOCX_PAGES} pages on this server.")
+        return pdf_to_visual_docx(visual_source, out_dir, dpi, language), None
+
     if suffix == "pdf":
         page_count = get_pdf_page_count(source, out_dir)
         if page_count > MAX_PDF_PAGES:
             raise ConversionError(f"This server limits PDFs to {MAX_PDF_PAGES} pages per job.")
-        if target == "visual-docx" and page_count > MAX_VISUAL_DOCX_PAGES:
-            raise ConversionError(f"Visual Word export is limited to {MAX_VISUAL_DOCX_PAGES} pages on this server.")
     if suffix == target:
         return source, None
     if target == "searchable-pdf":
@@ -385,9 +402,6 @@ def convert(source: Path, out_dir: Path, target: str, dpi: int, language: str, u
         if not output.is_file() or output.stat().st_size == 0:
             raise ConversionError("OCR did not produce a searchable PDF.")
         return output, None
-
-    if suffix == "pdf" and target == "visual-docx":
-        return pdf_to_visual_docx(source, out_dir, dpi, language), None
 
     if target in {"jpg", "png"} and suffix == "pdf":
         return render_pdf(source, out_dir, target, dpi), None

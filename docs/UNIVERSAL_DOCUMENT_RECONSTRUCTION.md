@@ -30,6 +30,7 @@ The product should distinguish two different outcomes:
 - Do not use fixed percentage bands to decide that headers or footers are never editable. Region classification must be layout-aware and configurable.
 - Avoid changing source content when OCR confidence is low or a text region overlaps a logo, stamp, signature, watermark, or illustration.
 - Retain original handwriting and signatures as visual objects. Handwriting transcription, if offered, must be a separate editable text layer and must never replace the original mark.
+- Preserve watermarks as artwork, including pale colored, translucent, diagonal, and repeated watermarks that cross behind text. OCR cleanup must protect colored watermark pixels even when they overlap an OCR word box; ambiguous overlap should favor retaining the artwork over aggressive text erasure.
 - Preserve source colors and estimate fonts conservatively; report font substitutions and uncertain formatting.
 
 ## Verification and quality gates

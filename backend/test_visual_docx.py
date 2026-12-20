@@ -43,7 +43,7 @@ def test_visual_docx_preserves_native_docx_package_without_pdf_flattening(tmp_pa
     assert calls == [(source, copied)]
 
 
-def test_page_artwork_preserves_letterhead_logo_watermark_signature_and_footer_with_editable_date(tmp_path, monkeypatch):
+def test_page_artwork_preserves_logo_watermark_signature_and_reconstructs_header_body_footer_text(tmp_path, monkeypatch):
     raster = Image.new("RGB", (200, 300), "white")
     draw = ImageDraw.Draw(raster)
     draw.rectangle((30, 20, 80, 40), fill="black")
@@ -68,10 +68,10 @@ def test_page_artwork_preserves_letterhead_logo_watermark_signature_and_footer_w
 
     cleaned, lines = visual_converter._clean_and_ocr_page(page, "eng", 300)
 
-    assert [text for _, text, _ in lines] == ["12/01/2025", "BODYTEXT"]
-    assert cleaned.getpixel((40, 30)) == (0, 0, 0)  # letterhead remains unchanged
+    assert [text for _, text, _ in lines] == ["LETTERHEAD", "12/01/2025", "BODYTEXT", "FOOTER"]
+    assert min(cleaned.getpixel((40, 30))) > 150  # recognized letterhead text is editable
     assert cleaned.getpixel((130, 20)) == (30, 100, 190)  # logo artwork remains unchanged
-    assert cleaned.getpixel((40, 280)) == (0, 0, 0)  # footer remains unchanged
+    assert min(cleaned.getpixel((40, 280))) > 150  # recognized footer text is editable
     assert cleaned.getpixel((80, 150)) == (170, 170, 170)  # light watermark survives
     assert cleaned.getpixel((29, 150)) != (160, 160, 160)  # antialiased text fringe is cleaned
     assert cleaned.getpixel((27, 150)) == (170, 170, 170)  # nearby non-text detail is preserved
@@ -101,7 +101,7 @@ def test_colored_watermark_crossing_ocr_text_is_preserved(tmp_path, monkeypatch)
     # The pale orange watermark pixel lies inside the OCR box and must survive cleanup.
     assert cleaned.getpixel((110, 81)) == (232, 178, 132)
     # A dark text pixel away from the watermark should be removed for editable overlay.
-    assert min(cleaned.getpixel((90, 80))) > 150
+    assert min(cleaned.getpixel((70, 80))) > 150
 
 
 def test_uppercase_ocr_text_does_not_gain_invented_bold_or_underline():
@@ -130,11 +130,11 @@ def test_page_fit_preserves_edge_padding_proportions_for_mixed_source_dimensions
     ("source_name", "adapter"),
     [("letter.pdf", None), ("letter.docx", "office"), ("scan.png", "image"), ("letter.txt", "text")],
 )
-def test_visual_docx_normalizes_supported_inputs_to_pdf_before_ocr(tmp_path, monkeypatch, source_name, adapter):
+def test_visual_docx_preserves_native_docx_or_normalizes_other_inputs_before_ocr(tmp_path, monkeypatch, source_name, adapter):
     source = tmp_path / source_name
     source.write_bytes(b"sample input")
     normalized_pdf = tmp_path / "normalized.pdf"
-    output = tmp_path / "result.docx"
+    output = tmp_path / ("letter-editable.docx" if source.suffix.lower() == ".docx" else "result.docx")
     calls = []
 
     def make_pdf(input_path, out_dir, *args):

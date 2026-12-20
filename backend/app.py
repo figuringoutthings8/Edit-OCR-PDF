@@ -397,7 +397,7 @@ def convert(source: Path, out_dir: Path, target: str, dpi: int, language: str, u
         run_command(["pdftotext", "-layout", str(source), str(output)], cwd=out_dir)
         if use_ocr and not output.read_text(encoding="utf-8", errors="replace").strip():
             searchable = out_dir / f"{source.stem}-ocr.pdf"
-            run_command(["ocrmypdf", "--skip-text", "-l", language, str(source), str(searchable)], cwd=out_dir)
+            run_command(["ocrmypdf", "--skip-text", "--output-type", "pdf", "-l", language, str(source), str(searchable)], cwd=out_dir)
             run_command(["pdftotext", "-layout", str(searchable), str(output)], cwd=out_dir)
         return output, None
 

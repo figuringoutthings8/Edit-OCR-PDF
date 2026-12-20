@@ -205,7 +205,33 @@ def test_searchable_pdf_keeps_artwork_unrotated_and_unoptimized(monkeypatch, tmp
     args = commands[0]
     assert output.read_bytes() == b"searchable pdf"
     assert "--redo-ocr" in args and "--optimize" in args and "0" in args
+    assert "--output-type" in args and args[args.index("--output-type") + 1] == "pdf"
     assert "--deskew" not in args and "--rotate-pages" not in args
+
+
+def test_pdf_text_ocr_fallback_uses_ghostscript_safe_output_type(monkeypatch, tmp_path):
+    source = tmp_path / "scan.pdf"
+    source.write_bytes(b"source pdf")
+    commands = []
+    monkeypatch.setattr(converter, "get_pdf_page_count", lambda *_: 1)
+
+    def fake_command(args, *, cwd, timeout=converter.JOB_TIMEOUT_SECONDS):
+        commands.append(args)
+        if args[0] == "pdftotext":
+            destination = Path(args[-1])
+            destination.write_text("Recognized text" if "-ocr.pdf" in args[-2] else "", encoding="utf-8")
+        elif args[0] == "ocrmypdf":
+            Path(args[-1]).write_bytes(b"searchable pdf")
+        from subprocess import CompletedProcess
+        return CompletedProcess(args=args, returncode=0, stdout="", stderr="")
+
+    monkeypatch.setattr(converter, "run_command", fake_command)
+    output, _ = converter.convert(source, tmp_path, "txt", 200, "eng", True)
+
+    ocr_args = next(args for args in commands if args[0] == "ocrmypdf")
+    assert "--skip-text" in ocr_args
+    assert "--output-type" in ocr_args and ocr_args[ocr_args.index("--output-type") + 1] == "pdf"
+    assert output.read_text(encoding="utf-8") == "Recognized text"
 
 
 def test_declared_oversized_request_is_rejected_before_multipart_parsing(monkeypatch):

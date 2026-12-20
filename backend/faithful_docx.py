@@ -16,6 +16,14 @@ from PIL import Image
 
 VML_NS = "urn:schemas-microsoft-com:vml"
 OFFICE_NS = "urn:schemas-microsoft-com:office:office"
+DATE_LINE_RE = re.compile(
+    r"(?:\b\d{1,2}[./-]\d{1,2}[./-]\d{2,4}\b|\b\d{4}[./-]\d{1,2}[./-]\d{1,2}\b|"
+    r"\b(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|"
+    r"aug(?:ust)?|sep(?:tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\b.*\b\d{1,4}\b|"
+    r"\b\d{1,4}\b.*\b(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|"
+    r"jul(?:y)?|aug(?:ust)?|sep(?:tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\b)",
+    re.IGNORECASE,
+)
 
 
 def _set_section(section, width, height):
@@ -142,7 +150,6 @@ def _clean_and_ocr_page(image_path: Path, language: str, dpi: int):
         raise RuntimeError("OCR failed while building the editable page. Check the selected language model.") from exc
 
     line_words = {}
-    word_boxes = []
     for i, raw_text in enumerate(data.get("text", [])):
         text = re.sub(r"\s+", " ", str(raw_text)).strip()
         try:
@@ -151,16 +158,25 @@ def _clean_and_ocr_page(image_path: Path, language: str, dpi: int):
             continue
         x = int(data["left"][i]); y = int(data["top"][i])
         w = int(data["width"][i]); h = int(data["height"][i])
-        # Keep headers/letterhead and footers exactly as raster artwork; only expose confident
-        # body OCR as editable text so logos, letterheads, page furniture, and signatures survive.
-        if (
-            not text or confidence < 70 or w <= 0 or h <= 0
-            or y < int(height * 0.16) or y + h > int(height * 0.94)
-        ):
+        if not text or confidence < 70 or w <= 0 or h <= 0:
             continue
         key = (data["block_num"][i], data["par_num"][i], data["line_num"][i])
         line_words.setdefault(key, []).append((x, y, x + w, y + h, text))
-        word_boxes.append((x, y, x + w, y + h))
+
+    # Keep letterhead, logos, watermarks, signatures, and footer artwork untouched. Recognized
+    # body lines stay editable; a confidently recognized date is allowed above the body boundary.
+    editable_lines = []
+    word_boxes = []
+    for words in line_words.values():
+        words.sort(key=lambda item: item[0])
+        text = " ".join(word[4] for word in words).strip()
+        x0 = min(word[0] for word in words); y0 = min(word[1] for word in words)
+        x1 = max(word[2] for word in words); y1 = max(word[3] for word in words)
+        is_body = y0 >= int(height * 0.16) and y1 <= int(height * 0.94)
+        if not is_body and not DATE_LINE_RE.search(text):
+            continue
+        word_boxes.extend((word[0], word[1], word[2], word[3]) for word in words)
+        editable_lines.append((words, (x0, y0, x1, y1), text))
 
     mask = np.zeros((height, width), dtype=np.uint8)
     gray = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY)
@@ -183,13 +199,7 @@ def _clean_and_ocr_page(image_path: Path, language: str, dpi: int):
         cleaned = rgb
 
     lines = []
-    for words in line_words.values():
-        words.sort(key=lambda item: item[0])
-        text = " ".join(word[4] for word in words).strip()
-        if not text:
-            continue
-        x0 = min(word[0] for word in words); y0 = min(word[1] for word in words)
-        x1 = max(word[2] for word in words); y1 = max(word[3] for word in words)
+    for _words, (x0, y0, x1, y1), text in editable_lines:
         # Use a near-black sample from the original glyph pixels, falling back to a print-like charcoal.
         patch = rgb[max(0, y0):min(height, y1), max(0, x0):min(width, x1)]
         dark = patch[(patch.max(axis=2) < 150) & ((patch.max(axis=2).astype(np.int16) - patch.min(axis=2).astype(np.int16)) < 55)] if patch.size else np.empty((0, 3))

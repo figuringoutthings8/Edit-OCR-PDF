@@ -41,7 +41,7 @@ const toolDescriptions = {
   'text-pdf': 'Turn plain text or Markdown into a PDF.',
   'pdf-image': 'Export every PDF page as a high-resolution JPG.',
   'pdf-png': 'Lossless PNG page renders at 200 DPI; unlike JPG, PNG adds no compression artifacts.',
-  'pdf-visual-docx': 'Keep each page’s letterhead, watermark, logo, and footer as artwork, with editable OCR text boxes over the body. Proofread the OCR result; the page layout stays fixed.',
+  'pdf-visual-docx': 'Keep each page’s letterhead, logo, watermark, signature, and other artwork intact; the letter body and recognized date remain editable OCR text boxes. Proofread the OCR result; page layout stays fixed.',
   'pdf-text': 'Rebuild selectable PDF text; if a page is a scan, run local OCR and export editable text. Layout may change.',
   'ocr-pdf': 'Recognize scanned pages and add a hidden, searchable text layer.',
   'ocr-image': 'Read text from an image and edit or export the result.',

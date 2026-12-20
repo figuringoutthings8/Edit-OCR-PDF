@@ -29,10 +29,13 @@ test('keeps header and footer OCR as page artwork while retaining body OCR as ed
   const canvas = new MockCanvas(); canvas.width = 100; canvas.height = 100;
   const editable = cleanOcrGlyphs(canvas, [
     { text: 'Letterhead', confidence: 99, bbox: { x0: 10, y0: 5, x1: 60, y1: 14 } },
+    { text: '5', confidence: 99, bbox: { x0: 10, y0: 24, x1: 16, y1: 32 } },
+    { text: 'January', confidence: 99, bbox: { x0: 18, y0: 24, x1: 44, y1: 32 } },
+    { text: '2025', confidence: 99, bbox: { x0: 46, y0: 24, x1: 64, y1: 32 } },
     { text: 'Body text', confidence: 99, bbox: { x0: 10, y0: 35, x1: 60, y1: 44 } },
     { text: 'Footer', confidence: 99, bbox: { x0: 10, y0: 96, x1: 60, y1: 99 } },
   ]);
-  assert.deepEqual(editable.map(word => word.text), ['Body text']);
+  assert.deepEqual(editable.map(word => word.text), ['5', 'January', '2025', 'Body text']);
 });
 
 test('creates a valid page-artwork DOCX with positioned editable OCR text', async () => {

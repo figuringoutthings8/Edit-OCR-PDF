@@ -11,7 +11,11 @@ export function cleanOcrGlyphs(canvas, words) {
   const { width, height } = canvas;
   const image = context.getImageData(0, 0, width, height);
   const original = new Uint8ClampedArray(image.data);
-  const accepted = words.filter(word => word.text?.trim() && (Number(word.confidence) || 0) >= 75 && word.bbox);
+  // Leave headers/letterhead and footers untouched as raster artwork, matching the server converter.
+  const accepted = words.filter(word => {
+    if (!word.text?.trim() || (Number(word.confidence) || 0) < 75 || !word.bbox) return false;
+    return word.bbox.y0 >= height * 0.16 && word.bbox.y1 <= height * 0.94;
+  });
   const positioned = [];
   for (const word of accepted) {
     const { x0, y0, x1, y1 } = word.bbox;

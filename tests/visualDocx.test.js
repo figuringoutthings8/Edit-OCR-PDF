@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { unzipSync } from 'fflate';
-import { makePositionedPdfDocx } from '../src/visualDocx.js';
+import { cleanOcrGlyphs, makePositionedPdfDocx } from '../src/visualDocx.js';
 
 const onePixelPng = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/RZsAAAAASUVORK5CYII=', 'base64');
 
@@ -25,6 +25,16 @@ class MockCanvas {
   toBlob(callback) { callback(new Blob([onePixelPng], { type: 'image/png' })); }
 }
 
+test('keeps header and footer OCR as page artwork while retaining body OCR as editable text', () => {
+  const canvas = new MockCanvas(); canvas.width = 100; canvas.height = 100;
+  const editable = cleanOcrGlyphs(canvas, [
+    { text: 'Letterhead', confidence: 99, bbox: { x0: 10, y0: 5, x1: 60, y1: 14 } },
+    { text: 'Body text', confidence: 99, bbox: { x0: 10, y0: 35, x1: 60, y1: 44 } },
+    { text: 'Footer', confidence: 99, bbox: { x0: 10, y0: 96, x1: 60, y1: 99 } },
+  ]);
+  assert.deepEqual(editable.map(word => word.text), ['Body text']);
+});
+
 test('creates a valid page-artwork DOCX with positioned editable OCR text', async () => {
   let terminated = false;
   const fakePdf = {
@@ -40,7 +50,7 @@ test('creates a valid page-artwork DOCX with positioned editable OCR text', asyn
     async recognize(_canvas, _options, output) {
       assert.equal(output.blocks, true);
       return { data: { blocks: [{ paragraphs: [{ lines: [{ words: [{
-        text: 'Editable', confidence: 98, bbox: { x0: 8, y0: 10, x1: 42, y1: 22 },
+        text: 'Editable', confidence: 98, bbox: { x0: 8, y0: 50, x1: 42, y1: 62 },
       }] }] }] }] } };
     },
     async terminate() { terminated = true; },

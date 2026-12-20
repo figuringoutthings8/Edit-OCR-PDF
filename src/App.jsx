@@ -59,11 +59,20 @@ async function fetchWithTimeout(url, options = {}, timeoutMs = 240_000) {
   const controller = new AbortController(); const timer = setTimeout(() => controller.abort(), timeoutMs);
   try { return await fetch(url, { ...options, signal: controller.signal }); }
   catch (error) {
-    if (error?.name === 'AbortError') throw new Error(`The server did not respond within ${Math.round(timeoutMs / 1000)} seconds.`);
-    if (error instanceof TypeError) throw new Error('Could not reach the conversion server. Check its URL, connection, and CORS settings.');
+    if (error?.name === 'AbortError') {
+      const timeout = new Error(`The server did not respond within ${Math.round(timeoutMs / 1000)} seconds.`);
+      timeout.code = 'SERVER_TIMEOUT';
+      throw timeout;
+    }
+    if (error instanceof TypeError) {
+      const unreachable = new Error('Could not reach the conversion server. Check its URL, connection, and CORS settings.');
+      unreachable.code = 'SERVER_UNREACHABLE';
+      throw unreachable;
+    }
     throw error;
   } finally { clearTimeout(timer); }
 }
+const canRunVisualLocally = error => ['SERVER_TIMEOUT', 'SERVER_UNREACHABLE'].includes(error?.code);
 const pdfDocument = async file => (await getPdfJs()).getDocument({ data: await file.arrayBuffer() }).promise;
 const canvasToBlob = canvas => new Promise((resolve, reject) => canvas.toBlob(blob => blob ? resolve(blob) : reject(new Error('Could not create image.')), 'image/jpeg', .94));
 const sanitizePdfText = text => text.replace(/[^\x20-\xFF\n\t]/g, '?');
@@ -386,13 +395,16 @@ export default function App() {
     const progressCb = n => setProgress(Math.max(0, Math.min(100, n)));
     try {
       let output;
-      if (engineMode === 'server' && activeTool.id === 'pdf-visual-docx' && !selfHostedBuild) {
+      if (engineMode === 'server' && activeTool.id === 'pdf-visual-docx') {
         try {
           output = await convertOnSelfHostedServer({ file, files: batchFiles, tool: activeTool, baseUrl: engineBase, apiKey, onProgress: progressCb, setOcrText });
         } catch (serverError) {
-          console.warn('Self-hosted visual DOCX failed; using bundled local OCR for this preview.', serverError);
+          // If the server is unreachable or times out, build the same artwork-preserving DOCX in-browser.
+          // Do not hide HTTP/conversion errors such as unsupported files or server page limits.
+          if (!canRunVisualLocally(serverError)) throw serverError;
+          console.warn('Visual DOCX server connection failed; creating it locally in this browser.', serverError);
           const blob = await makePositionedPdfDocx(file, progressCb, { pdfDocument, getOcrWorker });
-          output = { blob, name: outputName(file.name, 'docx'), label: 'Created locally in this browser after the configured server failed' };
+          output = { blob, name: outputName(file.name, 'docx'), label: 'Created locally in this browser after the conversion server could not be reached' };
         }
       } else if (engineMode === 'server') {
         output = await convertOnSelfHostedServer({ file, files: batchFiles, tool: activeTool, baseUrl: engineBase, apiKey, onProgress: progressCb, setOcrText });

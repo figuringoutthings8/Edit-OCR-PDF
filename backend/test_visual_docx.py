@@ -154,7 +154,9 @@ def test_visual_docx_preserves_native_docx_or_normalizes_other_inputs_before_ocr
 
     assert converted == output
     assert metadata is None
-    if adapter:
+    if adapter == "office" and source.suffix.lower() == ".docx":
+        assert calls == []  # Native DOCX package preservation bypasses LibreOffice.
+    elif adapter:
         assert calls and calls[0][0] == adapter
     else:
         assert calls == []

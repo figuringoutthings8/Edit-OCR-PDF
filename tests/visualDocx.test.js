@@ -41,7 +41,7 @@ test('fits portrait, landscape, and oversized pages uniformly without changing e
   }
 });
 
-test('keeps header and footer OCR as page artwork while retaining body OCR as editable text', () => {
+test('keeps confidently recognized header, body, and footer OCR editable without fixed bands', () => {
   const canvas = new MockCanvas(); canvas.width = 100; canvas.height = 100;
   const editable = cleanOcrGlyphs(canvas, [
     { text: 'Letterhead', confidence: 99, bbox: { x0: 10, y0: 5, x1: 60, y1: 14 } },
@@ -51,7 +51,7 @@ test('keeps header and footer OCR as page artwork while retaining body OCR as ed
     { text: 'Body text', confidence: 99, bbox: { x0: 10, y0: 35, x1: 60, y1: 44 } },
     { text: 'Footer', confidence: 99, bbox: { x0: 10, y0: 96, x1: 60, y1: 99 } },
   ]);
-  assert.deepEqual(editable.map(word => word.text), ['5', 'January', '2025', 'Body text']);
+  assert.deepEqual(editable.map(word => word.text), ['Letterhead', '5', 'January', '2025', 'Body text', 'Footer']);
 });
 
 test('removes antialiased original glyph pixels to prevent a shadow after OCR text is edited', () => {

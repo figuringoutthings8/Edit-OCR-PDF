@@ -23,6 +23,8 @@ The Render Blueprint builds the React interface and the self-hosted Python conve
 2. Wait for the Docker build and health check at `/api/health` to pass.
 3. Open the service URL. The app starts in **your self-hosted engine** mode and sends jobs to the local LibreOffice, OCRmyPDF/Tesseract, and Poppler binaries in that same service.
 
+GitHub Actions runs frontend tests and build/type checks only; Render handles the web-service deployment. No GitHub Pages site is required.
+
 The Blueprint uses Render's **Free** plan with resource limits: 10 MB combined uploads, one conversion at a time, up to 5 scanned images per PDF, at most 5 PDF pages (including visual DOCX), 12 megapixels per image, and 300-DPI visual Word rendering. Keep these settings for Free; they reduce, but cannot eliminate, memory and timeout failures. OCR works for small documents. Render Free has 512 MB RAM, limited CPU and ephemeral storage, spins down after 15 minutes without traffic, and can take about a minute to wake. No persistent disk is used; temporary job files are deleted after responses. See [Render Free limits](https://render.com/docs/free) and [compute plans](https://render.com/docs/compute-plans).
 
 The Render service has no sign-in: anyone with its URL can submit jobs, within the listed limits. Documents are processed on Render for server-engine conversions, but are written only to a temporary per-job folder and deleted after the response is sent; failed jobs also clean up their temporary folder. API responses are marked `no-store`, and conversion error logs do not record uploaded file names. Render uses ephemeral storage with no persistent disk configured.

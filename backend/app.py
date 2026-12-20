@@ -442,16 +442,8 @@ def convert(source: Path, out_dir: Path, target: str, dpi: int, language: str, u
     suffix = source.suffix.lower().lstrip(".")
     ocr_text: str | None = None
     if target == "visual-docx":
-        # A DOCX is already an editable Word document. Keep its native package intact:
-        # converting it through PDF would flatten tables, styles, headers, footers,
-        # floating shapes, hyperlinks, fields, and embedded objects into page artwork.
-        if suffix == "docx":
-            output = out_dir / f"{source.stem}-editable.docx"
-            shutil.copy2(source, output)
-            return output, None
-
-        # Formats without a native Word package are rendered page-by-page so their
-        # physical page geometry and visual layout can be retained during OCR rebuild.
+        # Normalize every supported source into PDF first so the page's physical size,
+        # margins, and layout are rendered as artwork before OCR text is overlaid.
         visual_source = source
         if suffix in OFFICE_EXTENSIONS:
             visual_source = office_convert(source, out_dir, "pdf")

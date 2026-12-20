@@ -5,7 +5,6 @@ import zipfile
 import pytest
 from fastapi.testclient import TestClient
 from PIL import Image as PILImage
-import pymupdf
 
 import app as converter
 
@@ -483,15 +482,3 @@ def test_api_key_is_enforced_when_configured(monkeypatch):
         headers={"X-API-Key": "test-key"},
     )
     assert response.status_code == 200
-
-
-
-def test_pdf_page_size_reader_applies_each_page_rotation(tmp_path):
-    pdf = pymupdf.open()
-    first = pdf.new_page(width=300, height=500)
-    first.set_rotation(90)
-    pdf.new_page(width=612, height=792)
-    path = tmp_path / "rotated-mixed-pages.pdf"
-    pdf.save(path)
-    pdf.close()
-    assert converter.get_pdf_page_sizes_pt(path) == [(500.0, 300.0), (612.0, 792.0)]

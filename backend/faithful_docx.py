@@ -75,7 +75,7 @@ def _float_picture_behind(run, image_path, width, height):
     inline.getparent().replace(inline, anchor)
 
 
-def _add_textbox(paragraph, shape_id, box, text, page_width_pt, page_height_pt, image_width_px, image_height_px, color, alignment="left"):
+def _add_textbox(paragraph, shape_id, box, text, page_width_pt, page_height_pt, image_width_px, image_height_px, color):
     x_px, y_px, right_px, bottom_px = box
     scale_x = page_width_pt / image_width_px
     scale_y = page_height_pt / image_height_px
@@ -85,8 +85,7 @@ def _add_textbox(paragraph, shape_id, box, text, page_width_pt, page_height_pt, 
     font_size = max(6.5, min(24, height_px * scale_y * 1.28))
     width = max(12, (right_px - x_px) * scale_x + 4, len(text) * font_size * 0.52 + 2)
     height = max(font_size * 1.45, height_px * scale_y + 3)
-    # OCR capitalization is not evidence of bold or underlined typography. Preserve the
-    # measured visual position and ink color without inventing emphasis that may not exist.
+    is_heading = len(text) >= 7 and text.upper() == text and any(ch.isalpha() for ch in text)
 
     pict = OxmlElement("w:pict")
     shape_type = etree.SubElement(pict, etree.QName(VML_NS, "shapetype"), id="_x0000_t202", coordsize="21600,21600")
@@ -111,7 +110,7 @@ def _add_textbox(paragraph, shape_id, box, text, page_width_pt, page_height_pt, 
     spacing.set(qn("w:lineRule"), "exact")
     ppr.append(spacing)
     justification = OxmlElement("w:jc")
-    justification.set(qn("w:val"), alignment if alignment in {"left", "center", "right"} else "left")
+    justification.set(qn("w:val"), "left")
     ppr.append(justification)
     p.append(ppr)
     run = OxmlElement("w:r")
@@ -130,6 +129,11 @@ def _add_textbox(paragraph, shape_id, box, text, page_width_pt, page_height_pt, 
     ink = OxmlElement("w:color")
     ink.set(qn("w:val"), color)
     rpr.append(ink)
+    if is_heading:
+        rpr.append(OxmlElement("w:b"))
+        underline = OxmlElement("w:u")
+        underline.set(qn("w:val"), "single")
+        rpr.append(underline)
     run.append(rpr)
     value = OxmlElement("w:t")
     value.set("{http://www.w3.org/XML/1998/namespace}space", "preserve")
@@ -168,9 +172,8 @@ def _clean_and_ocr_page(image_path: Path, language: str, dpi: int):
         key = (data["block_num"][i], data["par_num"][i], data["line_num"][i])
         line_words.setdefault(key, []).append((x, y, x + w, y + h, text))
 
-    # Do not discard OCR solely because it appears near a page edge. Header/footer
-    # placement is document-specific; confidence and valid word geometry are the
-    # adaptive inclusion criteria. Artwork outside glyph components remains raster.
+    # Keep letterhead, logos, watermarks, signatures, and footer artwork untouched. Recognized
+    # body lines stay editable; a confidently recognized date is allowed above the body boundary.
     editable_lines = []
     word_boxes = []
     for words in line_words.values():
@@ -178,6 +181,9 @@ def _clean_and_ocr_page(image_path: Path, language: str, dpi: int):
         text = " ".join(word[4] for word in words).strip()
         x0 = min(word[0] for word in words); y0 = min(word[1] for word in words)
         x1 = max(word[2] for word in words); y1 = max(word[3] for word in words)
+        is_body = y0 >= int(height * 0.16) and y1 <= int(height * 0.94)
+        if not is_body and not DATE_LINE_RE.search(text):
+            continue
         word_boxes.extend((word[0], word[1], word[2], word[3]) for word in words)
         editable_lines.append((words, (x0, y0, x1, y1), text))
 
@@ -192,19 +198,13 @@ def _clean_and_ocr_page(image_path: Path, language: str, dpi: int):
         border = np.concatenate((roi_rgb[:1].reshape(-1, 3), roi_rgb[-1:].reshape(-1, 3), roi_rgb[:, :1].reshape(-1, 3), roi_rgb[:, -1:].reshape(-1, 3)))
         background = np.median(border, axis=0)
         contrast = np.max(np.abs(roi_rgb - background), axis=2)
-        # Preserve colored artwork (especially pale colored watermarks) even when it
-        # crosses a text box. OCR cleanup must never treat a colored seal/watermark as
-        # removable glyph ink merely because it touches a dark character.
-        chroma = roi_rgb.max(axis=2) - roi_rgb.min(axis=2)
-        background_chroma = int(np.max(background) - np.min(background))
-        colored_artwork = (chroma > max(22, background_chroma + 14)) & (contrast > 14)
-        candidate = ((contrast > 14) & ~colored_artwork).astype(np.uint8)
-        core = ((contrast > 100) & ~colored_artwork).astype(np.uint8)
+        candidate = (contrast > 14).astype(np.uint8)
+        core = (contrast > 100).astype(np.uint8)
         count, labels = cv2.connectedComponents(candidate, connectivity=8)
         if count > 1 and np.any(core):
             core_labels = np.unique(labels[core > 0])
             core_labels = core_labels[core_labels != 0]
-            glyphs = np.isin(labels, core_labels) & ~colored_artwork
+            glyphs = np.isin(labels, core_labels)
             mask[top:bottom, left:right] = np.maximum(mask[top:bottom, left:right], glyphs.astype(np.uint8) * 255)
     # Connected-component expansion removes antialiased glyph fringes without a broad dilation
     # that could sweep disconnected watermarks, signatures, stamps, or page rules into the mask.
@@ -270,16 +270,7 @@ def pdf_to_faithful_docx(
         page_height_pt = page_height.pt
         for box, text, color in lines:
             shape_id += 1
-            x0, _y0, x1, _y1 = box
-            center_ratio = ((x0 + x1) / 2) / max(1, px_width)
-            right_ratio = x1 / max(1, px_width)
-            if 0.43 <= center_ratio <= 0.57 and (x1 - x0) / max(1, px_width) < 0.82:
-                alignment = "center"
-            elif right_ratio >= 0.90 and x0 / max(1, px_width) >= 0.10:
-                alignment = "right"
-            else:
-                alignment = "left"
-            _add_textbox(paragraph, shape_id, box, text, page_width_pt, page_height_pt, px_width, px_height, color, alignment)
+            _add_textbox(paragraph, shape_id, box, text, page_width_pt, page_height_pt, px_width, px_height, color)
 
     output = out_dir / f"{source.stem}-editable.docx"
     document.save(output)

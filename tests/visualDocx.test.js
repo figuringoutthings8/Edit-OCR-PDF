@@ -41,7 +41,7 @@ test('fits portrait, landscape, and oversized pages uniformly without changing e
   }
 });
 
-test('keeps confidently recognized header, body, and footer OCR editable without fixed bands', () => {
+test('keeps header and footer OCR as page artwork while retaining body OCR as editable text', () => {
   const canvas = new MockCanvas(); canvas.width = 100; canvas.height = 100;
   const editable = cleanOcrGlyphs(canvas, [
     { text: 'Letterhead', confidence: 99, bbox: { x0: 10, y0: 5, x1: 60, y1: 14 } },
@@ -51,7 +51,7 @@ test('keeps confidently recognized header, body, and footer OCR editable without
     { text: 'Body text', confidence: 99, bbox: { x0: 10, y0: 35, x1: 60, y1: 44 } },
     { text: 'Footer', confidence: 99, bbox: { x0: 10, y0: 96, x1: 60, y1: 99 } },
   ]);
-  assert.deepEqual(editable.map(word => word.text), ['Letterhead', '5', 'January', '2025', 'Body text', 'Footer']);
+  assert.deepEqual(editable.map(word => word.text), ['5', 'January', '2025', 'Body text']);
 });
 
 test('removes antialiased original glyph pixels to prevent a shadow after OCR text is edited', () => {
@@ -65,19 +65,6 @@ test('removes antialiased original glyph pixels to prevent a shadow after OCR te
   const pixelAt = (x, y) => Array.from(canvas.pixels.slice((y * canvas.width + x) * 4, (y * canvas.width + x) * 4 + 3));
   assert.deepEqual(pixelAt(19, 45), [255, 255, 255]);
   assert.deepEqual(pixelAt(18, 45), [170, 170, 170]);
-});
-
-test('preserves a pale colored watermark crossing through an OCR text box', () => {
-  const canvas = new MockCanvas(); canvas.width = 100; canvas.height = 100;
-  const setPixel = (x, y, rgb) => canvas.pixels.set([...rgb, 255], (y * canvas.width + x) * 4);
-  for (let y = 40; y < 55; y++) for (let x = 20; x < 80; x++) setPixel(x, y, [20, 20, 20]);
-  // Pale orange watermark is deliberately inside the OCR word box.
-  setPixel(48, 47, [232, 178, 132]);
-
-  cleanOcrGlyphs(canvas, [{ text: 'Body', confidence: 99, bbox: { x0: 20, y0: 40, x1: 80, y1: 55 } }]);
-  const pixelAt = (x, y) => Array.from(canvas.pixels.slice((y * canvas.width + x) * 4, (y * canvas.width + x) * 4 + 3));
-  assert.deepEqual(pixelAt(48, 47), [232, 178, 132]);
-  assert.deepEqual(pixelAt(30, 45), [255, 255, 255]);
 });
 
 test('creates a valid page-artwork DOCX with positioned editable OCR text', async () => {

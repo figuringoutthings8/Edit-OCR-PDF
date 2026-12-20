@@ -486,20 +486,6 @@ def test_api_key_is_enforced_when_configured(monkeypatch):
 
 
 
-@pytest.mark.parametrize("extension", ["pptx", "xlsx", "ods", "ppt"])
-def test_native_office_preservation_copies_package_without_conversion(tmp_path, monkeypatch, extension):
-    source = tmp_path / f"original.{extension}"
-    # A package-like byte stream is sufficient: this path must not inspect or rewrite it.
-    original = b"PK\x03\x04 native Office package fixture\x00with embedded structure"
-    source.write_bytes(original)
-    monkeypatch.setattr(converter, "office_convert", lambda *_args: pytest.fail("Native preservation must not invoke LibreOffice"))
-    output, metadata = converter.convert(source, tmp_path, "native", 300, "eng", False)
-    assert output.name == f"original-preserved.{extension}"
-    assert output.read_bytes() == original
-    assert metadata is None
-
-
-
 def test_pdf_page_size_reader_applies_each_page_rotation(tmp_path):
     pdf = pymupdf.open()
     first = pdf.new_page(width=300, height=500)

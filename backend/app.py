@@ -14,6 +14,7 @@ from typing import Literal
 
 import img2pdf
 import pytesseract
+import pikepdf
 from docx import Document as WordDocument
 from docx.enum.section import WD_SECTION
 from docx.enum.text import WD_ALIGN_PARAGRAPH, WD_LINE_SPACING
@@ -132,6 +133,27 @@ def get_pdf_page_count(source: Path, out_dir: Path) -> int:
     if not match:
         raise ConversionError("Could not read the PDF page count.")
     return int(match.group(1))
+
+
+def get_pdf_page_sizes_pt(source: Path) -> list[tuple[float, float]]:
+    """Read the visible CropBox dimensions (or MediaBox fallback), including page rotation."""
+    try:
+        with pikepdf.open(source) as pdf:
+            sizes = []
+            for page in pdf.pages:
+                box = page.obj.get("/CropBox", page.obj.get("/MediaBox"))
+                x0, y0, x1, y1 = (float(value) for value in box)
+                width, height = abs(x1 - x0), abs(y1 - y0)
+                rotation = int(page.obj.get("/Rotate", 0)) % 360
+                if rotation in {90, 270}:
+                    width, height = height, width
+                if width <= 0 or height <= 0:
+                    return []
+                sizes.append((width, height))
+            return sizes
+    except (OSError, pikepdf.PdfError, TypeError, ValueError):
+        # Let Poppler handle recoverable PDFs; raster pixel dimensions remain a safe fallback.
+        return []
 
 
 def validate_image_size(source: Path) -> int:
@@ -297,14 +319,15 @@ def ocr_image(source: Path, out_dir: Path, target: str, language: str) -> Path:
 
 def create_faithful_pdf_docx(source: Path, out_dir: Path, dpi: int, language: str, max_pages: int) -> Path:
     prefix = out_dir / f"{source.stem}-editable-page"
-    run_command(["pdftoppm", "-r", str(dpi), "-png", str(source), str(prefix)], cwd=out_dir)
+    run_command(["pdftoppm", "-r", str(dpi), "-cropbox", "-png", str(source), str(prefix)], cwd=out_dir)
     pages = sorted(out_dir.glob(f"{prefix.name}-*.png"), key=rendered_page_sort_key)
     if not pages:
         raise ConversionError("PDF renderer produced no pages for editable Word export.")
     if len(pages) > max_pages:
         raise ConversionError(f"Editable Word export is limited to {max_pages} pages on this server.")
     try:
-        return build_faithful_docx(source, pages, out_dir, dpi, language)
+        page_sizes = get_pdf_page_sizes_pt(source)
+        return build_faithful_docx(source, pages, out_dir, dpi, language, page_sizes_pt=page_sizes)
     except RuntimeError as exc:
         raise ConversionError(str(exc)) from exc
 

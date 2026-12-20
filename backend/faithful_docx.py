@@ -68,14 +68,16 @@ def _float_picture_behind(run, image_path, width, height):
     inline.getparent().replace(inline, anchor)
 
 
-def _add_textbox(paragraph, shape_id, box, text, page_width_pt, dpi, color):
+def _add_textbox(paragraph, shape_id, box, text, page_width_pt, page_height_pt, image_width_px, image_height_px, color):
     x_px, y_px, right_px, bottom_px = box
-    x = x_px * 72 / dpi
-    y = max(0, y_px * 72 / dpi - 1.5)
-    width = max(12, page_width_pt - x - 6)
+    scale_x = page_width_pt / image_width_px
+    scale_y = page_height_pt / image_height_px
+    x = x_px * scale_x
+    y = max(0, y_px * scale_y - 1.5)
     height_px = max(10, bottom_px - y_px)
-    font_size = max(6.5, min(24, height_px * 72 / dpi * 1.28))
-    height = max(font_size * 1.45, height_px * 72 / dpi + 3)
+    font_size = max(6.5, min(24, height_px * scale_y * 1.28))
+    width = max(12, (right_px - x_px) * scale_x + 4, len(text) * font_size * 0.52 + 2)
+    height = max(font_size * 1.45, height_px * scale_y + 3)
     is_heading = len(text) >= 7 and text.upper() == text and any(ch.isalpha() for ch in text)
 
     pict = OxmlElement("w:pict")
@@ -191,7 +193,6 @@ def _clean_and_ocr_page(image_path: Path, language: str, dpi: int):
         neutral = (roi_rgb.max(axis=2).astype(np.int16) - roi_rgb.min(axis=2).astype(np.int16)) < 55
         core = (roi_gray < 110) & neutral
         mask[top:bottom, left:right] = np.maximum(mask[top:bottom, left:right], core.astype(np.uint8) * 255)
-    mask = cv2.dilate(mask, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5)), iterations=1)
     if np.any(mask):
         clean_bgr = cv2.inpaint(cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR), mask, 3, cv2.INPAINT_TELEA)
         cleaned = cv2.cvtColor(clean_bgr, cv2.COLOR_BGR2RGB)
@@ -211,7 +212,15 @@ def _clean_and_ocr_page(image_path: Path, language: str, dpi: int):
     return Image.fromarray(cleaned), lines
 
 
-def pdf_to_faithful_docx(source: Path, pages: list[Path], out_dir: Path, dpi: int, language: str) -> Path:
+def pdf_to_faithful_docx(
+    source: Path,
+    pages: list[Path],
+    out_dir: Path,
+    dpi: int,
+    language: str,
+    *,
+    page_sizes_pt: list[tuple[float, float]] | None = None,
+) -> Path:
     """Make a same-page editable OCR Word file while retaining the rendered scan as artwork."""
     if not pages:
         raise RuntimeError("PDF renderer produced no pages for editable Word export.")
@@ -225,8 +234,13 @@ def pdf_to_faithful_docx(source: Path, pages: list[Path], out_dir: Path, dpi: in
             section = document.sections[0]
         with Image.open(page_path) as page_image:
             px_width, px_height = page_image.size
-        page_width = Inches(px_width / dpi)
-        page_height = Inches(px_height / dpi)
+        if page_sizes_pt and index < len(page_sizes_pt):
+            page_width_pt, page_height_pt = page_sizes_pt[index]
+            page_width = Inches(page_width_pt / 72)
+            page_height = Inches(page_height_pt / 72)
+        else:
+            page_width = Inches(px_width / dpi)
+            page_height = Inches(px_height / dpi)
         _set_section(section, page_width, page_height)
 
         cleaned, lines = _clean_and_ocr_page(page_path, language, dpi)
@@ -237,10 +251,11 @@ def pdf_to_faithful_docx(source: Path, pages: list[Path], out_dir: Path, dpi: in
         paragraph.paragraph_format.space_after = Pt(0)
         paragraph.paragraph_format.line_spacing = 1
         _float_picture_behind(paragraph.add_run(), clean_path, page_width, page_height)
-        page_width_pt = px_width * 72 / dpi
+        page_width_pt = page_width.pt
+        page_height_pt = page_height.pt
         for box, text, color in lines:
             shape_id += 1
-            _add_textbox(paragraph, shape_id, box, text, page_width_pt, dpi, color)
+            _add_textbox(paragraph, shape_id, box, text, page_width_pt, page_height_pt, px_width, px_height, color)
 
     output = out_dir / f"{source.stem}-editable.docx"
     document.save(output)

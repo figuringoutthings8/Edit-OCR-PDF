@@ -24,7 +24,8 @@ export function cleanOcrGlyphs(canvas, words) {
   const { width, height } = canvas;
   const image = context.getImageData(0, 0, width, height);
   const original = new Uint8ClampedArray(image.data);
-  // Keep date tokens editable even when a letter places its date above the body boundary.
+  // Header/footer positions vary by document. Use OCR confidence and valid geometry,
+  // not fixed vertical bands, to decide whether recognized text is editable.
   const candidates = words.filter(word => word.text?.trim() && (Number(word.confidence) || 0) >= 75 && word.bbox);
   const rows = [];
   for (const word of candidates) {
@@ -36,9 +37,7 @@ export function cleanOcrGlyphs(canvas, words) {
     row.center = row.words.reduce((sum, item) => sum + (item.bbox.y0 + item.bbox.y1) / 2, 0) / row.words.length;
     row.height = Math.max(row.height, wordHeight);
   }
-  const dateWords = new Set(rows.filter(row => DATE_LINE_RE.test(row.words.sort((a, b) => a.bbox.x0 - b.bbox.x0).map(word => word.text).join(' '))).flatMap(row => row.words));
-  // Preserve letterhead, logos, watermarks, signatures, and footer details as raster artwork.
-  const accepted = candidates.filter(word => dateWords.has(word) || (word.bbox.y0 >= height * 0.16 && word.bbox.y1 <= height * 0.94));
+  const accepted = candidates;
   const positioned = [];
   for (const word of accepted) {
     const { x0, y0, x1, y1 } = word.bbox;

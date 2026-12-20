@@ -21,6 +21,17 @@ def fake_ocr_data(text):
     }
 
 
+def test_ocrmypdf_pdf_check_works_with_current_pikepdf_api(tmp_path):
+    from ocrmypdf.helpers import check_pdf
+
+    source = tmp_path / "basic.pdf"
+    pdf = converter.canvas.Canvas(str(source))
+    pdf.drawString(40, 750, "OCR compatibility check")
+    pdf.save()
+
+    assert check_pdf(source) is True
+
+
 def test_rendered_page_sort_is_numeric_not_lexical(tmp_path):
     paths = [tmp_path / f"scan-page-{number}.png" for number in (1, 10, 2)]
     assert sorted(paths, key=converter.rendered_page_sort_key) == [

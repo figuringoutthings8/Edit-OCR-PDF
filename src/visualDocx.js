@@ -6,9 +6,15 @@ function median(values) {
   return values[Math.floor(values.length / 2)];
 }
 
+const PDF_CSS_PIXELS_PER_POINT = 96 / 72;
+
 export function fitPageToWordLimits(widthPt, heightPt) {
   const scale = Math.min(1, (22 * 72) / Math.max(widthPt, heightPt));
   return [widthPt * scale, heightPt * scale];
+}
+
+export function pdfViewportPixelsToPoints(pixels) {
+  return pixels / PDF_CSS_PIXELS_PER_POINT;
 }
 
 const DATE_LINE_RE = /(?:\b\d{1,2}[./-]\d{1,2}[./-]\d{2,4}\b|\b\d{4}[./-]\d{1,2}[./-]\d{1,2}\b|\b(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\b.*\b\d{1,4}\b|\b\d{1,4}\b.*\b(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\b)/i;
@@ -107,7 +113,8 @@ export async function makePositionedPdfDocx(file, onProgress, {
       const page = await pdf.getPage(index);
       const baseViewport = page.getViewport({ scale: 1 });
       const remainingPixels = pixelBudget - renderedPixels;
-      const scale = Math.min(200 / 72, Math.sqrt(12_000_000 / (baseViewport.width * baseViewport.height)), Math.sqrt(remainingPixels / (baseViewport.width * baseViewport.height)));
+      // PDF.js viewport dimensions at scale 1 are CSS pixels (96 DPI), not PDF points.
+      const scale = Math.min(200 / 96, Math.sqrt(12_000_000 / (baseViewport.width * baseViewport.height)), Math.sqrt(remainingPixels / (baseViewport.width * baseViewport.height)));
       if (!Number.isFinite(scale) || scale < 1) throw new Error('This PDF is too large for in-browser visual Word export. Try fewer pages or use the self-hosted engine.');
       const viewport = page.getViewport({ scale });
       const canvas = createCanvas();
@@ -119,7 +126,9 @@ export async function makePositionedPdfDocx(file, onProgress, {
       const png = await new Promise((resolve, reject) => canvas.toBlob(blob => blob ? resolve(blob) : reject(new Error(`Could not render PDF page ${index} for Word export.`)), 'image/png'));
       const imageBytes = new Uint8Array(await png.arrayBuffer());
       canvas.width = 0; canvas.height = 0;
-      const [pageWidthPt, pageHeightPt] = fitPageToWordLimits(baseViewport.width, baseViewport.height);
+      const [pageWidthPt, pageHeightPt] = fitPageToWordLimits(
+        pdfViewportPixelsToPoints(baseViewport.width), pdfViewportPixelsToPoints(baseViewport.height),
+      );
       const pageScale = pageWidthPt / baseViewport.width;
       const children = [new ImageRun({
         data: imageBytes, type: 'png', transformation: { width: pageWidthPt * 96 / 72, height: pageHeightPt * 96 / 72 },
@@ -131,12 +140,12 @@ export async function makePositionedPdfDocx(file, onProgress, {
         },
       })];
       boxes.forEach((box, boxIndex) => {
-        const x = box.left / scale * pageScale;
-        const y = box.top / scale * pageScale;
-        const sourceGlyphHeight = Math.max(5, (box.bottom - box.top) / scale);
+        const x = pdfViewportPixelsToPoints(box.left / scale) * pageScale;
+        const y = pdfViewportPixelsToPoints(box.top / scale) * pageScale;
+        const sourceGlyphHeight = Math.max(5, pdfViewportPixelsToPoints((box.bottom - box.top) / scale));
         const glyphHeight = sourceGlyphHeight * pageScale;
         const fontSize = Math.max(6, Math.min(24, sourceGlyphHeight * 1.25)) * pageScale;
-        const textWidth = Math.max((box.right - box.left) / scale * pageScale + 2 * pageScale, box.text.length * fontSize * 0.52 + 2 * pageScale);
+        const textWidth = Math.max(pdfViewportPixelsToPoints((box.right - box.left) / scale) * pageScale + 2 * pageScale, box.text.length * fontSize * 0.52 + 2 * pageScale);
         const textHeight = Math.max(glyphHeight + 3 * pageScale, fontSize * 1.4);
         children.push(new Textbox({
           style: {

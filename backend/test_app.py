@@ -47,6 +47,27 @@ def test_pdf_page_sizes_use_full_mediabox_and_rotation_to_keep_edge_padding(tmp_
     assert converter.get_pdf_page_sizes_pt(cropped) == [(800.0, 600.0)]
 
 
+def test_pdf_page_sizes_resolve_inherited_rotation_and_user_unit(tmp_path):
+    from pikepdf import Array, open as open_pdf
+
+    source = tmp_path / "inherited-page-geometry.pdf"
+    pdf = converter.canvas.Canvas(str(source), pagesize=(600, 800))
+    pdf.drawString(40, 760, "Inherited page geometry")
+    pdf.save()
+    inherited = tmp_path / "inherited-page-geometry-saved.pdf"
+    with open_pdf(source) as document:
+        page = document.pages[0]
+        parent = page.obj.Parent
+        parent["/MediaBox"] = Array([-10, -20, 590, 780])
+        parent["/Rotate"] = 270
+        del page.obj["/MediaBox"]
+        del page.obj["/Rotate"]
+        page.obj["/UserUnit"] = 2
+        document.save(inherited)
+
+    assert converter.get_pdf_page_sizes_pt(inherited) == [(1600.0, 1200.0)]
+
+
 def test_rendered_page_sort_is_numeric_not_lexical(tmp_path):
     paths = [tmp_path / f"scan-page-{number}.png" for number in (1, 10, 2)]
     assert sorted(paths, key=converter.rendered_page_sort_key) == [

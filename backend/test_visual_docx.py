@@ -104,6 +104,18 @@ def test_colored_watermark_crossing_ocr_text_is_preserved(tmp_path, monkeypatch)
     assert min(cleaned.getpixel((90, 80))) > 150
 
 
+def test_uppercase_ocr_text_does_not_gain_invented_bold_or_underline():
+    document = WordDocument()
+    paragraph = document.add_paragraph()
+    visual_converter._add_textbox(
+        paragraph, 1, (100, 100, 300, 125), "CERTIFICATE OF EMPLOYMENT",
+        600, 800, 600, 800, "202020",
+    )
+    xml = paragraph._p.xml
+    assert "<w:b" not in xml
+    assert "<w:u" not in xml
+
+
 def test_page_fit_preserves_edge_padding_proportions_for_mixed_source_dimensions():
     cases = [(600, 800), (1200, 500), (2200, 1000), (1000, 2500)]
     fitted = [visual_converter.fit_page_to_word_limits(width, height) for width, height in cases]

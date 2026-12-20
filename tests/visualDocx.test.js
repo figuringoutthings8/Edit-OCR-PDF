@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { unzipSync } from 'fflate';
-import { cleanOcrGlyphs, fitPageToWordLimits, makePositionedPdfDocx, pdfViewportPixelsToPoints } from '../src/visualDocx.js';
+import { cleanOcrGlyphs, fitOcrWordBox, fitPageToWordLimits, makePositionedPdfDocx, pdfViewportPixelsToPoints } from '../src/visualDocx.js';
 
 const onePixelPng = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/RZsAAAAASUVORK5CYII=', 'base64');
 
@@ -24,6 +24,21 @@ class MockCanvas {
   }
   toBlob(callback) { callback(new Blob([onePixelPng], { type: 'image/png' })); }
 }
+
+test('fits editable OCR words to their source glyph bounds instead of expanding into page margins', () => {
+  const renderScale = 200 / 96;
+  const pageScale = 1;
+  const box = { left: 67.34 * renderScale / 0.75, top: 215.45 * renderScale / 0.75,
+    right: 87.79 * renderScale / 0.75, bottom: 227.22 * renderScale / 0.75, text: 'This' };
+  const fitted = fitOcrWordBox(box, renderScale, pageScale, 592, 826);
+  assert.ok(fitted.fontSize >= 8 && fitted.fontSize <= 9.5);
+  assert.ok(fitted.x + fitted.width <= 592);
+  assert.ok(Math.abs(fitted.x - 67.34) < 0.1);
+  assert.ok(Math.abs(fitted.width - (87.79 - 67.34)) < 0.1);
+  const scaled = fitOcrWordBox(box, renderScale, 0.5, 296, 413);
+  assert.ok(Math.abs(scaled.x - fitted.x * 0.5) < 0.1);
+  assert.ok(Math.abs(scaled.fontSize - fitted.fontSize * 0.5) < 0.1);
+});
 
 test('converts PDF.js scale-one viewport CSS pixels to physical PDF points', () => {
   assert.equal(pdfViewportPixelsToPoints(96), 72);

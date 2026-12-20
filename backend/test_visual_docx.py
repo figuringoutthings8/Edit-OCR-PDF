@@ -58,6 +58,24 @@ def test_page_artwork_preserves_letterhead_logo_watermark_signature_and_footer_w
     assert min(cleaned.getpixel((110, 40))) > 150  # date above body is cleaned for editing
 
 
+def test_ocr_line_layout_fits_sample_text_to_its_detected_width_and_stays_on_page():
+    text = "This is to certify that Mr. Prabesh Kuikel, worked as a waiter and senior waiter in our company for four"
+    dpi = 300
+    image_width, image_height = round(592 * dpi / 72), round(826 * dpi / 72)
+    box = tuple(round(value * dpi / 72) for value in (67.34, 215.45, 538.28, 227.22))
+
+    x, y, width, height, font_size = visual_converter.fit_ocr_textbox(
+        box, text, 592, 826, image_width, image_height
+    )
+
+    assert x == pytest.approx(67.34, abs=0.1)
+    assert y == pytest.approx(215.45, abs=0.1)
+    assert x + width <= 592
+    assert width == pytest.approx(538.28 - 67.34, abs=0.2)
+    assert font_size < 10  # the searchable source OCR reports about 9 pt for this line
+    assert height >= font_size
+
+
 def test_page_fit_preserves_edge_padding_proportions_for_mixed_source_dimensions():
     cases = [(600, 800), (1200, 500), (2200, 1000), (1000, 2500)]
     fitted = [visual_converter.fit_page_to_word_limits(width, height) for width, height in cases]

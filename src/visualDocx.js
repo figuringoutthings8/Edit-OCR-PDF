@@ -17,6 +17,32 @@ export function pdfViewportPixelsToPoints(pixels) {
   return pixels / PDF_CSS_PIXELS_PER_POINT;
 }
 
+export function estimatedTextWidthEm(text) {
+  let units = 0;
+  for (const char of text) {
+    if (/\s/u.test(char)) units += 0.30;
+    else if (/[ilI.,:;!'|`¡¦]/u.test(char)) units += 0.30;
+    else if (/[MW@%&]/u.test(char)) units += 0.82;
+    else if (/\p{Lu}/u.test(char)) units += 0.66;
+    else if (/\p{N}/u.test(char)) units += 0.56;
+    else units += 0.54;
+  }
+  return Math.max(units, 1);
+}
+
+export function fitOcrWordBox(box, renderScale, pageScale, pageWidthPt, pageHeightPt) {
+  const x = Math.min(Math.max(0, pdfViewportPixelsToPoints(box.left / renderScale) * pageScale), Math.max(0, pageWidthPt - 1));
+  const y = Math.min(Math.max(0, pdfViewportPixelsToPoints(box.top / renderScale) * pageScale), Math.max(0, pageHeightPt - 1));
+  const sourceWidth = Math.max(1, pdfViewportPixelsToPoints((box.right - box.left) / renderScale));
+  const sourceHeight = Math.max(1, pdfViewportPixelsToPoints((box.bottom - box.top) / renderScale));
+  const width = Math.max(1, Math.min(sourceWidth * pageScale, pageWidthPt - x));
+  const fontSize = Math.max(0.5, Math.min(
+    24, sourceHeight * 0.76, sourceWidth / estimatedTextWidthEm(box.text) * 0.96,
+  ) * pageScale);
+  const height = Math.max(sourceHeight * pageScale + 2 * pageScale, fontSize * 1.4);
+  return { x, y, width, height, fontSize };
+}
+
 const DATE_LINE_RE = /(?:\b\d{1,2}[./-]\d{1,2}[./-]\d{2,4}\b|\b\d{4}[./-]\d{1,2}[./-]\d{1,2}\b|\b(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\b.*\b\d{1,4}\b|\b\d{1,4}\b.*\b(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\b)/i;
 
 export function cleanOcrGlyphs(canvas, words) {
@@ -126,10 +152,11 @@ export async function makePositionedPdfDocx(file, onProgress, {
       const png = await new Promise((resolve, reject) => canvas.toBlob(blob => blob ? resolve(blob) : reject(new Error(`Could not render PDF page ${index} for Word export.`)), 'image/png'));
       const imageBytes = new Uint8Array(await png.arrayBuffer());
       canvas.width = 0; canvas.height = 0;
-      const [pageWidthPt, pageHeightPt] = fitPageToWordLimits(
-        pdfViewportPixelsToPoints(baseViewport.width), pdfViewportPixelsToPoints(baseViewport.height),
-      );
-      const pageScale = pageWidthPt / baseViewport.width;
+      const sourcePageWidthPt = pdfViewportPixelsToPoints(baseViewport.width);
+      const sourcePageHeightPt = pdfViewportPixelsToPoints(baseViewport.height);
+      const [pageWidthPt, pageHeightPt] = fitPageToWordLimits(sourcePageWidthPt, sourcePageHeightPt);
+      // This ratio is only the uniform Word-size cap; CSS-pixel-to-point conversion is already done.
+      const pageScale = pageWidthPt / sourcePageWidthPt;
       const children = [new ImageRun({
         data: imageBytes, type: 'png', transformation: { width: pageWidthPt * 96 / 72, height: pageHeightPt * 96 / 72 },
         floating: {
@@ -140,23 +167,17 @@ export async function makePositionedPdfDocx(file, onProgress, {
         },
       })];
       boxes.forEach((box, boxIndex) => {
-        const x = pdfViewportPixelsToPoints(box.left / scale) * pageScale;
-        const y = pdfViewportPixelsToPoints(box.top / scale) * pageScale;
-        const sourceGlyphHeight = Math.max(5, pdfViewportPixelsToPoints((box.bottom - box.top) / scale));
-        const glyphHeight = sourceGlyphHeight * pageScale;
-        const fontSize = Math.max(6, Math.min(24, sourceGlyphHeight * 1.25)) * pageScale;
-        const textWidth = Math.max(pdfViewportPixelsToPoints((box.right - box.left) / scale) * pageScale + 2 * pageScale, box.text.length * fontSize * 0.52 + 2 * pageScale);
-        const textHeight = Math.max(glyphHeight + 3 * pageScale, fontSize * 1.4);
+        const fitted = fitOcrWordBox(box, scale, pageScale, pageWidthPt, pageHeightPt);
         children.push(new Textbox({
           style: {
-            position: 'absolute', left: `${x.toFixed(2)}pt`, top: `${Math.max(0, y - pageScale).toFixed(2)}pt`,
-            width: `${textWidth.toFixed(2)}pt`, height: `${textHeight.toFixed(2)}pt`,
+            position: 'absolute', left: `${fitted.x.toFixed(2)}pt`, top: `${fitted.y.toFixed(2)}pt`,
+            width: `${fitted.width.toFixed(2)}pt`, height: `${fitted.height.toFixed(2)}pt`,
             positionHorizontal: 'absolute', positionHorizontalRelative: 'page',
             positionVertical: 'absolute', positionVerticalRelative: 'page',
             wrapStyle: 'none', zIndex: 10 + boxIndex,
           },
           children: [new Paragraph({ children: [new TextRun({
-            text: box.text, font: 'Arial', size: Math.round(fontSize * 2), color: box.color,
+            text: box.text, font: 'Arial', size: Math.round(fitted.fontSize * 2), color: box.color,
           })], spacing: { before: 0, after: 0 } })],
         }));
       });

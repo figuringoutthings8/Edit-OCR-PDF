@@ -80,6 +80,30 @@ def test_page_artwork_preserves_letterhead_logo_watermark_signature_and_footer_w
     assert min(cleaned.getpixel((110, 40))) > 150  # date above body is cleaned for editing
 
 
+def test_colored_watermark_crossing_ocr_text_is_preserved(tmp_path, monkeypatch):
+    raster = Image.new("RGB", (220, 180), "white")
+    draw = ImageDraw.Draw(raster)
+    # Simulate dark printed text with a pale orange watermark crossing through it.
+    draw.rectangle((60, 70, 150, 100), fill=(20, 20, 20))
+    draw.line((25, 125, 180, 45), fill=(232, 178, 132), width=7)
+    page = tmp_path / "watermark-crossing-text.png"
+    raster.save(page)
+    data = {
+        "text": ["BODYTEXT"], "conf": ["95"],
+        "left": [55], "top": [65], "width": [105], "height": [40],
+        "block_num": [1], "par_num": [1], "line_num": [1],
+    }
+    monkeypatch.setattr(converter.pytesseract, "image_to_data", lambda *_args, **_kwargs: data)
+
+    cleaned, lines = visual_converter._clean_and_ocr_page(page, "eng", 300)
+
+    assert [text for _, text, _ in lines] == ["BODYTEXT"]
+    # The pale orange watermark pixel lies inside the OCR box and must survive cleanup.
+    assert cleaned.getpixel((110, 81)) == (232, 178, 132)
+    # A dark text pixel away from the watermark should be removed for editable overlay.
+    assert min(cleaned.getpixel((90, 80))) > 150
+
+
 def test_page_fit_preserves_edge_padding_proportions_for_mixed_source_dimensions():
     cases = [(600, 800), (1200, 500), (2200, 1000), (1000, 2500)]
     fitted = [visual_converter.fit_page_to_word_limits(width, height) for width, height in cases]

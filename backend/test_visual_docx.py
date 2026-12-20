@@ -1,5 +1,6 @@
 from pathlib import Path
-from subprocess import CompletedProcess
+from subprocess import CompletedProcess, run
+import shutil
 from zipfile import ZipFile
 from xml.etree import ElementTree as ET
 
@@ -102,6 +103,17 @@ def test_colored_watermark_crossing_ocr_text_is_preserved(tmp_path, monkeypatch)
     assert cleaned.getpixel((110, 81)) == (232, 178, 132)
     # A dark text pixel away from the watermark should be removed for editable overlay.
     assert min(cleaned.getpixel((70, 80))) > 150
+
+
+def test_textbox_respects_inferred_center_and_right_alignment():
+    for alignment in ("center", "right"):
+        document = WordDocument()
+        paragraph = document.add_paragraph()
+        visual_converter._add_textbox(
+            paragraph, 1, (100, 100, 300, 125), "Aligned text",
+            600, 800, 600, 800, "202020", alignment,
+        )
+        assert f'<w:jc w:val="{alignment}"/>' in paragraph._p.xml
 
 
 def test_uppercase_ocr_text_does_not_gain_invented_bold_or_underline():
@@ -231,3 +243,49 @@ def test_visual_docx_keeps_page_raster_and_separates_editable_text(tmp_path, mon
     embedded = Image.open(__import__("io").BytesIO(next(iter(document.part.package.image_parts)).blob))
     assert embedded.size == (600, 900)
     assert any(command[:3] == ["pdftoppm", "-r", "300"] and "-cropbox" not in command and "-png" in command for command in commands)
+
+
+
+def test_visual_regression_round_trip_preserves_page_artwork(tmp_path, monkeypatch):
+    if not shutil.which("soffice"):
+        pytest.skip("LibreOffice is required for the DOCX visual round-trip test.")
+    import fitz
+
+    source = tmp_path / "artwork.pdf"
+    page = tmp_path / "artwork.png"
+    # Deterministic artwork fixture: border, colored logo, diagonal watermark, and signature-like mark.
+    artwork = Image.new("RGB", (300, 400), "white")
+    draw = ImageDraw.Draw(artwork)
+    draw.rectangle((8, 8, 291, 391), outline=(35, 55, 75), width=3)
+    draw.rectangle((24, 22, 96, 58), fill=(35, 110, 175))
+    draw.line((30, 310, 270, 90), fill=(232, 178, 132), width=5)
+    draw.line([(180, 330), (194, 316), (207, 335), (223, 315), (240, 330)], fill=(20, 20, 20), width=2)
+    artwork.save(page)
+    source.write_bytes(b"synthetic visual regression source")
+    monkeypatch.setattr(
+        visual_converter, "_clean_and_ocr_page",
+        lambda path, *_args: (Image.open(path).convert("RGB"), []),
+    )
+
+    docx_path = visual_converter.pdf_to_faithful_docx(
+        source, [page], tmp_path, 72, "eng", page_sizes_pt=[(300.0, 400.0)]
+    )
+    profile = tmp_path / "lo-visual-profile"
+    rendered = run(
+        ["soffice", "--headless", "--nologo", "--nodefault", "--nolockcheck",
+         f"-env:UserInstallation={profile.resolve().as_uri()}", "--convert-to", "pdf",
+         "--outdir", str(tmp_path), str(docx_path)],
+        cwd=tmp_path, capture_output=True, text=True, timeout=90, check=False,
+    )
+    assert rendered.returncode == 0, rendered.stderr or rendered.stdout
+    output_pdf = tmp_path / f"{docx_path.stem}.pdf"
+    assert output_pdf.is_file()
+    with fitz.open(output_pdf) as pdf:
+        assert pdf.page_count == 1
+        actual = Image.frombytes("RGB", (300, 400), pdf[0].get_pixmap(matrix=fitz.Matrix(1, 1), alpha=False).samples)
+    expected = Image.open(page).convert("RGB")
+    import numpy as np
+    difference = np.abs(np.asarray(actual, dtype=np.int16) - np.asarray(expected, dtype=np.int16))
+    # Font-engine and page-raster rounding can vary slightly; geometry/artwork loss cannot.
+    assert float(difference.mean()) <= 2.0
+    assert int(np.percentile(difference, 99)) <= 12

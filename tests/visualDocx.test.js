@@ -1,0 +1,61 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { unzipSync } from 'fflate';
+import { makePositionedPdfDocx } from '../src/visualDocx.js';
+
+const onePixelPng = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/RZsAAAAASUVORK5CYII=', 'base64');
+
+class MockCanvas {
+  constructor() { this.resize(1, 1); }
+  set width(value) { this._width = value; this.resize(value, this._height || 1); }
+  get width() { return this._width; }
+  set height(value) { this._height = value; this.resize(this._width || 1, value); }
+  get height() { return this._height; }
+  resize(width, height) {
+    this._width = width; this._height = height;
+    this.pixels = new Uint8ClampedArray(width * height * 4);
+    for (let i = 0; i < this.pixels.length; i += 4) this.pixels.set([255, 255, 255, 255], i);
+  }
+  getContext() {
+    return {
+      getImageData: () => ({ data: this.pixels }),
+      putImageData: image => { this.pixels = image.data; },
+    };
+  }
+  toBlob(callback) { callback(new Blob([onePixelPng], { type: 'image/png' })); }
+}
+
+test('creates a valid page-artwork DOCX with positioned editable OCR text', async () => {
+  let terminated = false;
+  const fakePdf = {
+    numPages: 1,
+    async getPage() {
+      return {
+        getViewport: ({ scale }) => ({ width: 72 * scale, height: 72 * scale }),
+        render: () => ({ promise: Promise.resolve() }),
+      };
+    },
+  };
+  const worker = {
+    async recognize(_canvas, _options, output) {
+      assert.equal(output.blocks, true);
+      return { data: { blocks: [{ paragraphs: [{ lines: [{ words: [{
+        text: 'Editable', confidence: 98, bbox: { x0: 8, y0: 10, x1: 42, y1: 22 },
+      }] }] }] }] } };
+    },
+    async terminate() { terminated = true; },
+  };
+  const blob = await makePositionedPdfDocx({ name: 'test.pdf' }, () => {}, {
+    pdfDocument: async () => fakePdf,
+    getOcrWorker: async () => worker,
+    createCanvas: () => new MockCanvas(),
+  });
+  assert.equal(blob.type, 'application/vnd.openxmlformats-officedocument.wordprocessingml.document');
+  assert.ok(blob.size > 1000);
+  assert.equal(terminated, true);
+  const archive = unzipSync(new Uint8Array(await blob.arrayBuffer()));
+  const xml = new TextDecoder().decode(archive['word/document.xml']);
+  assert.match(xml, /<wp:anchor/);
+  assert.match(xml, /<w:txbxContent>/);
+  assert.match(xml, /Editable/);
+});

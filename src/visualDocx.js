@@ -1,0 +1,131 @@
+import { flattenOcrWords } from './ocrWords.js';
+
+function median(values) {
+  if (!values.length) return 255;
+  values.sort((a, b) => a - b);
+  return values[Math.floor(values.length / 2)];
+}
+
+export function cleanOcrGlyphs(canvas, words) {
+  const context = canvas.getContext('2d', { willReadFrequently: true });
+  const { width, height } = canvas;
+  const image = context.getImageData(0, 0, width, height);
+  const original = new Uint8ClampedArray(image.data);
+  const accepted = words.filter(word => word.text?.trim() && (Number(word.confidence) || 0) >= 75 && word.bbox);
+  const positioned = [];
+  for (const word of accepted) {
+    const { x0, y0, x1, y1 } = word.bbox;
+    const left = Math.max(0, Math.floor(x0)); const top = Math.max(0, Math.floor(y0));
+    const right = Math.min(width, Math.ceil(x1)); const bottom = Math.min(height, Math.ceil(y1));
+    if (right <= left || bottom <= top) continue;
+    const border = [[], [], []]; const pad = 4;
+    for (let y = Math.max(0, top - pad); y < Math.min(height, bottom + pad); y++) {
+      for (let x = Math.max(0, left - pad); x < Math.min(width, right + pad); x++) {
+        if (x >= left && x < right && y >= top && y < bottom) continue;
+        const i = (y * width + x) * 4;
+        if (original[i + 3] < 200) continue;
+        for (let c = 0; c < 3; c++) border[c].push(original[i + c]);
+      }
+    }
+    const background = border.map(median);
+    const ink = [[], [], []];
+    for (let y = top; y < bottom; y++) for (let x = left; x < right; x++) {
+      const i = (y * width + x) * 4;
+      const max = Math.max(original[i], original[i + 1], original[i + 2]);
+      const min = Math.min(original[i], original[i + 1], original[i + 2]);
+      if (max < 175 && max - min < 60) {
+        for (let c = 0; c < 3; c++) ink[c].push(original[i + c]);
+        for (let c = 0; c < 3; c++) image.data[i + c] = background[c];
+      }
+    }
+    const color = ink[0].length ? ink.map(channel => Math.round(median(channel)).toString(16).padStart(2, '0')).join('').toUpperCase() : '202020';
+    positioned.push({ text: word.text.trim(), left, top, right, bottom, color: color || '202020' });
+  }
+  context.putImageData(image, 0, 0);
+  return positioned;
+}
+
+// Inject rendering/OCR dependencies so the exact DOCX assembly can be integration-tested,
+// while the browser supplies its local PDF.js renderer and bundled Tesseract worker.
+export async function makePositionedPdfDocx(file, onProgress, {
+  pdfDocument, getOcrWorker, createCanvas = () => document.createElement('canvas'),
+} = {}) {
+  if (typeof pdfDocument !== 'function' || typeof getOcrWorker !== 'function') {
+    throw new Error('The local PDF renderer or OCR worker is not available. Reload the app and try again.');
+  }
+  const { Document, ImageRun, Packer, Paragraph, SectionType, Textbox, TextRun,
+    HorizontalPositionRelativeFrom, VerticalPositionRelativeFrom, TextWrappingType } = await import('docx');
+  const pdf = await pdfDocument(file);
+  if (pdf.numPages > 20) throw new Error('Visual Word export is limited to 20 pages in browser mode. Use a shorter PDF.');
+  const sections = [];
+  let activePage = 1;
+  let renderedPixels = 0;
+  const pixelBudget = 45_000_000;
+  const worker = await getOcrWorker(message => {
+    if (message.status === 'recognizing text') onProgress(Math.round(((activePage - 1) + message.progress) / pdf.numPages * 90));
+  });
+  try {
+    for (let index = 1; index <= pdf.numPages; index++) {
+      activePage = index;
+      const page = await pdf.getPage(index);
+      const baseViewport = page.getViewport({ scale: 1 });
+      const remainingPixels = pixelBudget - renderedPixels;
+      const scale = Math.min(200 / 72, Math.sqrt(12_000_000 / (baseViewport.width * baseViewport.height)), Math.sqrt(remainingPixels / (baseViewport.width * baseViewport.height)));
+      if (!Number.isFinite(scale) || scale < 1) throw new Error('This PDF is too large for in-browser visual Word export. Try fewer pages or use the self-hosted engine.');
+      const viewport = page.getViewport({ scale });
+      const canvas = createCanvas();
+      canvas.width = Math.ceil(viewport.width); canvas.height = Math.ceil(viewport.height);
+      renderedPixels += canvas.width * canvas.height;
+      await page.render({ canvasContext: canvas.getContext('2d', { willReadFrequently: true }), viewport }).promise;
+      const { data } = await worker.recognize(canvas, {}, { text: true, blocks: true });
+      const boxes = cleanOcrGlyphs(canvas, flattenOcrWords(data));
+      const png = await new Promise((resolve, reject) => canvas.toBlob(blob => blob ? resolve(blob) : reject(new Error(`Could not render PDF page ${index} for Word export.`)), 'image/png'));
+      const imageBytes = new Uint8Array(await png.arrayBuffer());
+      canvas.width = 0; canvas.height = 0;
+      const pageWidthPt = baseViewport.width; const pageHeightPt = baseViewport.height;
+      const children = [new ImageRun({
+        data: imageBytes, type: 'png', transformation: { width: pageWidthPt * 96 / 72, height: pageHeightPt * 96 / 72 },
+        floating: {
+          horizontalPosition: { relative: HorizontalPositionRelativeFrom.PAGE, offset: 0 },
+          verticalPosition: { relative: VerticalPositionRelativeFrom.PAGE, offset: 0 },
+          behindDocument: true, allowOverlap: true, zIndex: 0,
+          wrap: { type: TextWrappingType.NONE }, margins: { left: 0, right: 0, top: 0, bottom: 0 },
+        },
+      })];
+      boxes.forEach((box, boxIndex) => {
+        const x = box.left / scale;
+        const y = box.top / scale;
+        const glyphHeight = Math.max(5, (box.bottom - box.top) / scale);
+        const fontSize = Math.max(6, Math.min(24, glyphHeight * 1.25));
+        const textWidth = Math.max((box.right - box.left) / scale + 2, box.text.length * fontSize * 0.52 + 2);
+        const textHeight = Math.max(glyphHeight + 3, fontSize * 1.4);
+        children.push(new Textbox({
+          style: {
+            position: 'absolute', left: `${x.toFixed(2)}pt`, top: `${Math.max(0, y - 1).toFixed(2)}pt`,
+            width: `${textWidth.toFixed(2)}pt`, height: `${textHeight.toFixed(2)}pt`,
+            positionHorizontal: 'absolute', positionHorizontalRelative: 'page',
+            positionVertical: 'absolute', positionVerticalRelative: 'page',
+            wrapStyle: 'none', zIndex: 10 + boxIndex,
+          },
+          children: [new Paragraph({ children: [new TextRun({
+            text: box.text, font: 'Arial', size: Math.round(fontSize * 2), color: box.color,
+          })], spacing: { before: 0, after: 0 } })],
+        }));
+      });
+      sections.push({
+        properties: { page: {
+          size: { width: Math.round(pageWidthPt * 20), height: Math.round(pageHeightPt * 20) },
+          margin: { top: 0, bottom: 0, left: 0, right: 0, header: 0, footer: 0 },
+        } },
+        children: [new Paragraph({ children, spacing: { before: 0, after: 0 } })],
+      });
+      onProgress(Math.round(index / pdf.numPages * 90));
+    }
+  } finally { await worker.terminate(); }
+  const doc = new Document({ sections: sections.map((section, index) => ({
+    ...section,
+    properties: { ...section.properties, ...(index ? { type: SectionType.NEXT_PAGE } : {}) },
+  })) });
+  onProgress(96);
+  return Packer.toBlob(doc);
+}

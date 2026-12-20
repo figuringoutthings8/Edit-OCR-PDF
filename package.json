@@ -1,0 +1,37 @@
+{
+  "name": "paperflow-studio",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite --host 0.0.0.0",
+    "build": "npm run assets:ocr && vite build",
+    "preview": "vite preview --host 0.0.0.0",
+    "assets:ocr": "node scripts/copy-ocr-assets.mjs",
+    "predev": "npm run assets:ocr",
+    "check:cloudflare": "tsc -p tsconfig.cloudflare.json",
+    "test": "node --test tests/*.test.js",
+    "test:ocr-words": "node --test tests/ocrWords.test.js",
+    "deploy:cloudflare": "wrangler deploy"
+  },
+  "dependencies": {
+    "@tesseract.js-data/eng": "^1.0.0",
+    "docx": "^9.5.1",
+    "jspdf": "^4.2.1",
+    "lucide-react": "^0.468.0",
+    "mammoth": "^1.9.0",
+    "pdf-lib": "^1.17.1",
+    "pdfjs-dist": "^4.10.38",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1",
+    "tesseract.js": "^6.0.1"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^5.20261217.1",
+    "@vitejs/plugin-react": "^4.3.4",
+    "fflate": "^0.8.4",
+    "typescript": "^5.9.3",
+    "vite": "^6.0.7",
+    "wrangler": "^4.176.0"
+  }
+}

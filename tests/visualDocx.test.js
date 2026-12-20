@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { unzipSync } from 'fflate';
-import { cleanOcrGlyphs, makePositionedPdfDocx } from '../src/visualDocx.js';
+import { cleanOcrGlyphs, fitPageToWordLimits, makePositionedPdfDocx } from '../src/visualDocx.js';
 
 const onePixelPng = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/RZsAAAAASUVORK5CYII=', 'base64');
 
@@ -24,6 +24,17 @@ class MockCanvas {
   }
   toBlob(callback) { callback(new Blob([onePixelPng], { type: 'image/png' })); }
 }
+
+test('fits portrait, landscape, and oversized pages uniformly without changing edge-padding proportions', () => {
+  const cases = [[600, 800], [1200, 500], [2200, 1000], [1000, 2500]];
+  const fitted = cases.map(([width, height]) => fitPageToWordLimits(width, height));
+  assert.deepEqual(fitted[0], [600, 800]);
+  assert.deepEqual(fitted[1], [1200, 500]);
+  for (let i = 2; i < cases.length; i++) {
+    assert.ok(Math.abs(Math.max(...fitted[i]) - 22 * 72) < 1e-9);
+    assert.ok(Math.abs(fitted[i][0] / fitted[i][1] - cases[i][0] / cases[i][1]) < 1e-12);
+  }
+});
 
 test('keeps header and footer OCR as page artwork while retaining body OCR as editable text', () => {
   const canvas = new MockCanvas(); canvas.width = 100; canvas.height = 100;

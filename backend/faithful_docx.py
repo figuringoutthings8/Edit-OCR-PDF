@@ -16,6 +16,7 @@ from PIL import Image
 
 VML_NS = "urn:schemas-microsoft-com:vml"
 OFFICE_NS = "urn:schemas-microsoft-com:office:office"
+MAX_WORD_PAGE_PT = 22 * 72
 DATE_LINE_RE = re.compile(
     r"(?:\b\d{1,2}[./-]\d{1,2}[./-]\d{2,4}\b|\b\d{4}[./-]\d{1,2}[./-]\d{1,2}\b|"
     r"\b(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|"
@@ -32,6 +33,12 @@ def _set_section(section, width, height):
     section.top_margin = section.bottom_margin = Inches(0)
     section.left_margin = section.right_margin = Inches(0)
     section.header_distance = section.footer_distance = Inches(0)
+
+
+def fit_page_to_word_limits(width_pt: float, height_pt: float) -> tuple[float, float]:
+    """Uniformly fit unusually large source pages inside Word's 22-inch page limit."""
+    scale = min(1.0, MAX_WORD_PAGE_PT / max(width_pt, height_pt))
+    return width_pt * scale, height_pt * scale
 
 
 def _float_picture_behind(run, image_path, width, height):
@@ -244,11 +251,11 @@ def pdf_to_faithful_docx(
             px_width, px_height = page_image.size
         if page_sizes_pt and index < len(page_sizes_pt):
             page_width_pt, page_height_pt = page_sizes_pt[index]
-            page_width = Inches(page_width_pt / 72)
-            page_height = Inches(page_height_pt / 72)
         else:
-            page_width = Inches(px_width / dpi)
-            page_height = Inches(px_height / dpi)
+            page_width_pt, page_height_pt = px_width * 72 / dpi, px_height * 72 / dpi
+        page_width_pt, page_height_pt = fit_page_to_word_limits(page_width_pt, page_height_pt)
+        page_width = Inches(page_width_pt / 72)
+        page_height = Inches(page_height_pt / 72)
         _set_section(section, page_width, page_height)
 
         cleaned, lines = _clean_and_ocr_page(page_path, language, dpi)

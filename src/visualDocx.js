@@ -6,6 +6,11 @@ function median(values) {
   return values[Math.floor(values.length / 2)];
 }
 
+export function fitPageToWordLimits(widthPt, heightPt) {
+  const scale = Math.min(1, (22 * 72) / Math.max(widthPt, heightPt));
+  return [widthPt * scale, heightPt * scale];
+}
+
 const DATE_LINE_RE = /(?:\b\d{1,2}[./-]\d{1,2}[./-]\d{2,4}\b|\b\d{4}[./-]\d{1,2}[./-]\d{1,2}\b|\b(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\b.*\b\d{1,4}\b|\b\d{1,4}\b.*\b(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\b)/i;
 
 export function cleanOcrGlyphs(canvas, words) {
@@ -114,7 +119,8 @@ export async function makePositionedPdfDocx(file, onProgress, {
       const png = await new Promise((resolve, reject) => canvas.toBlob(blob => blob ? resolve(blob) : reject(new Error(`Could not render PDF page ${index} for Word export.`)), 'image/png'));
       const imageBytes = new Uint8Array(await png.arrayBuffer());
       canvas.width = 0; canvas.height = 0;
-      const pageWidthPt = baseViewport.width; const pageHeightPt = baseViewport.height;
+      const [pageWidthPt, pageHeightPt] = fitPageToWordLimits(baseViewport.width, baseViewport.height);
+      const pageScale = pageWidthPt / baseViewport.width;
       const children = [new ImageRun({
         data: imageBytes, type: 'png', transformation: { width: pageWidthPt * 96 / 72, height: pageHeightPt * 96 / 72 },
         floating: {
@@ -125,15 +131,16 @@ export async function makePositionedPdfDocx(file, onProgress, {
         },
       })];
       boxes.forEach((box, boxIndex) => {
-        const x = box.left / scale;
-        const y = box.top / scale;
-        const glyphHeight = Math.max(5, (box.bottom - box.top) / scale);
-        const fontSize = Math.max(6, Math.min(24, glyphHeight * 1.25));
-        const textWidth = Math.max((box.right - box.left) / scale + 2, box.text.length * fontSize * 0.52 + 2);
-        const textHeight = Math.max(glyphHeight + 3, fontSize * 1.4);
+        const x = box.left / scale * pageScale;
+        const y = box.top / scale * pageScale;
+        const sourceGlyphHeight = Math.max(5, (box.bottom - box.top) / scale);
+        const glyphHeight = sourceGlyphHeight * pageScale;
+        const fontSize = Math.max(6, Math.min(24, sourceGlyphHeight * 1.25)) * pageScale;
+        const textWidth = Math.max((box.right - box.left) / scale * pageScale + 2 * pageScale, box.text.length * fontSize * 0.52 + 2 * pageScale);
+        const textHeight = Math.max(glyphHeight + 3 * pageScale, fontSize * 1.4);
         children.push(new Textbox({
           style: {
-            position: 'absolute', left: `${x.toFixed(2)}pt`, top: `${Math.max(0, y - 1).toFixed(2)}pt`,
+            position: 'absolute', left: `${x.toFixed(2)}pt`, top: `${Math.max(0, y - pageScale).toFixed(2)}pt`,
             width: `${textWidth.toFixed(2)}pt`, height: `${textHeight.toFixed(2)}pt`,
             positionHorizontal: 'absolute', positionHorizontalRelative: 'page',
             positionVertical: 'absolute', positionVerticalRelative: 'page',

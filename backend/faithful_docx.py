@@ -151,9 +151,12 @@ def _clean_and_ocr_page(image_path: Path, language: str, dpi: int):
             continue
         x = int(data["left"][i]); y = int(data["top"][i])
         w = int(data["width"][i]); h = int(data["height"][i])
-        # Keep uncertain handwriting and artwork in the raster layer; expose confident OCR text
-        # anywhere on the page so dates, headings, and footer details are not silently omitted.
-        if not text or confidence < 70 or w <= 0 or h <= 0:
+        # Keep headers/letterhead and footers exactly as raster artwork; only expose confident
+        # body OCR as editable text so logos, letterheads, page furniture, and signatures survive.
+        if (
+            not text or confidence < 70 or w <= 0 or h <= 0
+            or y < int(height * 0.16) or y + h > int(height * 0.94)
+        ):
             continue
         key = (data["block_num"][i], data["par_num"][i], data["line_num"][i])
         line_words.setdefault(key, []).append((x, y, x + w, y + h, text))
@@ -167,9 +170,10 @@ def _clean_and_ocr_page(image_path: Path, language: str, dpi: int):
         right = min(width, x1 + pad); bottom = min(height, y1 + pad)
         roi_rgb = rgb[top:bottom, left:right]
         roi_gray = gray[top:bottom, left:right]
-        # Remove only near-neutral, dark glyph pixels. Colored stamps/watermarks are not included.
+        # Inpaint only near-black neutral glyph cores. Keep gray watermarks, colored marks,
+        # letterhead art, and antialiased page details in the original raster artwork.
         neutral = (roi_rgb.max(axis=2).astype(np.int16) - roi_rgb.min(axis=2).astype(np.int16)) < 55
-        core = (roi_gray < 155) & neutral
+        core = (roi_gray < 110) & neutral
         mask[top:bottom, left:right] = np.maximum(mask[top:bottom, left:right], core.astype(np.uint8) * 255)
     mask = cv2.dilate(mask, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5)), iterations=1)
     if np.any(mask):

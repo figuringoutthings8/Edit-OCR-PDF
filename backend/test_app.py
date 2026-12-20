@@ -380,7 +380,9 @@ def test_visual_docx_api_runs_ocr_and_returns_positioned_editable_text(monkeypat
         raise AssertionError(f"Unexpected engine call: {args[0]}")
 
     monkeypatch.setattr(converter, "run_command", fake_command)
-    monkeypatch.setattr(converter.pytesseract, "image_to_data", lambda *_a, **_k: fake_ocr_data("editable backend words"))
+    body_words = fake_ocr_data("editable backend words")
+    body_words["top"] = [120] * len(body_words["text"])
+    monkeypatch.setattr(converter.pytesseract, "image_to_data", lambda *_a, **_k: body_words)
     response = client.post(
         "/api/convert",
         files={"file": ("scan.pdf", b"mock PDF bytes", "application/pdf")},

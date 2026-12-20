@@ -1,5 +1,6 @@
 from pathlib import Path
-from subprocess import CompletedProcess
+from subprocess import CompletedProcess, run
+import shutil
 from zipfile import ZipFile
 from xml.etree import ElementTree as ET
 
@@ -21,7 +22,29 @@ def fake_ocr_data(text="OCR transcript words"):
     }
 
 
-def test_page_artwork_preserves_letterhead_logo_watermark_signature_and_footer_with_editable_date(tmp_path, monkeypatch):
+def test_visual_docx_preserves_native_docx_package_without_pdf_flattening(tmp_path, monkeypatch):
+    source = tmp_path / "native.docx"
+    source.write_bytes(b"original docx package")
+    copied = tmp_path / "native-editable.docx"
+    calls = []
+
+    def copy_native(src, dst):
+        calls.append((src, dst))
+        Path(dst).write_bytes(Path(src).read_bytes())
+
+    monkeypatch.setattr(converter.shutil, "copy2", copy_native)
+    monkeypatch.setattr(converter, "office_convert", lambda *_args: pytest.fail("DOCX must not be flattened"))
+    monkeypatch.setattr(converter, "pdf_to_visual_docx", lambda *_args: pytest.fail("OCR overlay must not run for native DOCX"))
+
+    output, metadata = converter.convert(source, tmp_path, "visual-docx", 300, "eng", False)
+
+    assert output == copied
+    assert output.read_bytes() == source.read_bytes()
+    assert metadata is None
+    assert calls == [(source, copied)]
+
+
+def test_page_artwork_preserves_logo_watermark_signature_and_reconstructs_header_body_footer_text(tmp_path, monkeypatch):
     raster = Image.new("RGB", (200, 300), "white")
     draw = ImageDraw.Draw(raster)
     draw.rectangle((30, 20, 80, 40), fill="black")
@@ -46,16 +69,63 @@ def test_page_artwork_preserves_letterhead_logo_watermark_signature_and_footer_w
 
     cleaned, lines = visual_converter._clean_and_ocr_page(page, "eng", 300)
 
-    assert [text for _, text, _ in lines] == ["12/01/2025", "BODYTEXT"]
-    assert cleaned.getpixel((40, 30)) == (0, 0, 0)  # letterhead remains unchanged
+    assert [text for _, text, _ in lines] == ["LETTERHEAD", "12/01/2025", "BODYTEXT", "FOOTER"]
+    assert min(cleaned.getpixel((40, 30))) > 150  # recognized letterhead text is editable
     assert cleaned.getpixel((130, 20)) == (30, 100, 190)  # logo artwork remains unchanged
-    assert cleaned.getpixel((40, 280)) == (0, 0, 0)  # footer remains unchanged
+    assert min(cleaned.getpixel((40, 280))) > 150  # recognized footer text is editable
     assert cleaned.getpixel((80, 150)) == (170, 170, 170)  # light watermark survives
     assert cleaned.getpixel((29, 150)) != (160, 160, 160)  # antialiased text fringe is cleaned
     assert cleaned.getpixel((27, 150)) == (170, 170, 170)  # nearby non-text detail is preserved
     assert cleaned.getpixel((110, 185)) == (0, 0, 0)  # handwritten signature remains unchanged
     assert min(cleaned.getpixel((45, 150))) > 150  # OCR body glyph is cleaned for editing
     assert min(cleaned.getpixel((110, 40))) > 150  # date above body is cleaned for editing
+
+
+def test_colored_watermark_crossing_ocr_text_is_preserved(tmp_path, monkeypatch):
+    raster = Image.new("RGB", (220, 180), "white")
+    draw = ImageDraw.Draw(raster)
+    # Simulate dark printed text with a pale orange watermark crossing through it.
+    draw.rectangle((60, 70, 150, 100), fill=(20, 20, 20))
+    draw.line((25, 125, 180, 45), fill=(232, 178, 132), width=7)
+    page = tmp_path / "watermark-crossing-text.png"
+    raster.save(page)
+    data = {
+        "text": ["BODYTEXT"], "conf": ["95"],
+        "left": [55], "top": [65], "width": [105], "height": [40],
+        "block_num": [1], "par_num": [1], "line_num": [1],
+    }
+    monkeypatch.setattr(converter.pytesseract, "image_to_data", lambda *_args, **_kwargs: data)
+
+    cleaned, lines = visual_converter._clean_and_ocr_page(page, "eng", 300)
+
+    assert [text for _, text, _ in lines] == ["BODYTEXT"]
+    # The pale orange watermark pixel lies inside the OCR box and must survive cleanup.
+    assert cleaned.getpixel((110, 81)) == (232, 178, 132)
+    # A dark text pixel away from the watermark should be removed for editable overlay.
+    assert min(cleaned.getpixel((70, 80))) > 150
+
+
+def test_textbox_respects_inferred_center_and_right_alignment():
+    for alignment in ("center", "right"):
+        document = WordDocument()
+        paragraph = document.add_paragraph()
+        visual_converter._add_textbox(
+            paragraph, 1, (100, 100, 300, 125), "Aligned text",
+            600, 800, 600, 800, "202020", alignment,
+        )
+        assert f'<w:jc w:val="{alignment}"/>' in paragraph._p.xml
+
+
+def test_uppercase_ocr_text_does_not_gain_invented_bold_or_underline():
+    document = WordDocument()
+    paragraph = document.add_paragraph()
+    visual_converter._add_textbox(
+        paragraph, 1, (100, 100, 300, 125), "CERTIFICATE OF EMPLOYMENT",
+        600, 800, 600, 800, "202020",
+    )
+    xml = paragraph._p.xml
+    assert "<w:b" not in xml
+    assert "<w:u" not in xml
 
 
 def test_page_fit_preserves_edge_padding_proportions_for_mixed_source_dimensions():
@@ -72,11 +142,11 @@ def test_page_fit_preserves_edge_padding_proportions_for_mixed_source_dimensions
     ("source_name", "adapter"),
     [("letter.pdf", None), ("letter.docx", "office"), ("scan.png", "image"), ("letter.txt", "text")],
 )
-def test_visual_docx_normalizes_supported_inputs_to_pdf_before_ocr(tmp_path, monkeypatch, source_name, adapter):
+def test_visual_docx_preserves_native_docx_or_normalizes_other_inputs_before_ocr(tmp_path, monkeypatch, source_name, adapter):
     source = tmp_path / source_name
     source.write_bytes(b"sample input")
     normalized_pdf = tmp_path / "normalized.pdf"
-    output = tmp_path / "result.docx"
+    output = tmp_path / ("letter-editable.docx" if source.suffix.lower() == ".docx" else "result.docx")
     calls = []
 
     def make_pdf(input_path, out_dir, *args):
@@ -96,7 +166,9 @@ def test_visual_docx_normalizes_supported_inputs_to_pdf_before_ocr(tmp_path, mon
 
     assert converted == output
     assert metadata is None
-    if adapter:
+    if adapter == "office" and source.suffix.lower() == ".docx":
+        assert calls == []  # Native DOCX package preservation bypasses LibreOffice.
+    elif adapter:
         assert calls and calls[0][0] == adapter
     else:
         assert calls == []
@@ -171,3 +243,49 @@ def test_visual_docx_keeps_page_raster_and_separates_editable_text(tmp_path, mon
     embedded = Image.open(__import__("io").BytesIO(next(iter(document.part.package.image_parts)).blob))
     assert embedded.size == (600, 900)
     assert any(command[:3] == ["pdftoppm", "-r", "300"] and "-cropbox" not in command and "-png" in command for command in commands)
+
+
+
+def test_visual_regression_round_trip_preserves_page_artwork(tmp_path, monkeypatch):
+    if not shutil.which("soffice"):
+        pytest.skip("LibreOffice is required for the DOCX visual round-trip test.")
+    import fitz
+
+    source = tmp_path / "artwork.pdf"
+    page = tmp_path / "artwork.png"
+    # Deterministic artwork fixture: border, colored logo, diagonal watermark, and signature-like mark.
+    artwork = Image.new("RGB", (300, 400), "white")
+    draw = ImageDraw.Draw(artwork)
+    draw.rectangle((8, 8, 291, 391), outline=(35, 55, 75), width=3)
+    draw.rectangle((24, 22, 96, 58), fill=(35, 110, 175))
+    draw.line((30, 310, 270, 90), fill=(232, 178, 132), width=5)
+    draw.line([(180, 330), (194, 316), (207, 335), (223, 315), (240, 330)], fill=(20, 20, 20), width=2)
+    artwork.save(page)
+    source.write_bytes(b"synthetic visual regression source")
+    monkeypatch.setattr(
+        visual_converter, "_clean_and_ocr_page",
+        lambda path, *_args: (Image.open(path).convert("RGB"), []),
+    )
+
+    docx_path = visual_converter.pdf_to_faithful_docx(
+        source, [page], tmp_path, 72, "eng", page_sizes_pt=[(300.0, 400.0)]
+    )
+    profile = tmp_path / "lo-visual-profile"
+    rendered = run(
+        ["soffice", "--headless", "--nologo", "--nodefault", "--nolockcheck",
+         f"-env:UserInstallation={profile.resolve().as_uri()}", "--convert-to", "pdf",
+         "--outdir", str(tmp_path), str(docx_path)],
+        cwd=tmp_path, capture_output=True, text=True, timeout=90, check=False,
+    )
+    assert rendered.returncode == 0, rendered.stderr or rendered.stdout
+    output_pdf = tmp_path / f"{docx_path.stem}.pdf"
+    assert output_pdf.is_file()
+    with fitz.open(output_pdf) as pdf:
+        assert pdf.page_count == 1
+        actual = Image.frombytes("RGB", (300, 400), pdf[0].get_pixmap(matrix=fitz.Matrix(1, 1), alpha=False).samples)
+    expected = Image.open(page).convert("RGB")
+    import numpy as np
+    difference = np.abs(np.asarray(actual, dtype=np.int16) - np.asarray(expected, dtype=np.int16))
+    # Font-engine and page-raster rounding can vary slightly; geometry/artwork loss cannot.
+    assert float(difference.mean()) <= 2.0
+    assert int(np.percentile(difference, 99)) <= 16

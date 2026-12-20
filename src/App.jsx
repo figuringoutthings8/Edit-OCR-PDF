@@ -26,7 +26,7 @@ const TOOL_GROUPS = [
   { title: 'Convert from PDF', tools: [
     { id: 'pdf-image', label: 'PDF to JPG', icon: FileImage, accepts: '.pdf', formats: 'PDF', tone: 'orange' },
     { id: 'pdf-png', label: 'PDF to PNG · 200 DPI', icon: FileImage, accepts: '.pdf', formats: 'PDF', tone: 'violet' },
-    { id: 'pdf-visual-docx', label: 'Any document to Word (visual)', icon: BookOpenText, accepts: '.pdf,.doc,.docx,.odt,.rtf,.ppt,.pptx,.odp,.xls,.xlsx,.ods,.csv,.txt,.md,.png,.jpg,.jpeg,.webp,.tif,.tiff,.bmp', formats: 'PDF, Office, images, TXT, MD', tone: 'pink' },
+    { id: 'pdf-visual-docx', label: 'Scanned PDF / image to editable Word', icon: BookOpenText, accepts: '.pdf,.png,.jpg,.jpeg,.webp,.tif,.tiff,.bmp', formats: 'Scanned PDF and images', tone: 'pink' },
     { id: 'pdf-text', label: 'PDF to Word (editable)', icon: BookOpenText, accepts: '.pdf', formats: 'PDF', tone: 'blue' },
   ]},
   { title: 'OCR & edit', tools: [
@@ -41,7 +41,7 @@ const toolDescriptions = {
   'text-pdf': 'Turn plain text or Markdown into a PDF.',
   'pdf-image': 'Export every PDF page as a high-resolution JPG.',
   'pdf-png': 'Lossless PNG page renders at 200 DPI; unlike JPG, PNG adds no compression artifacts.',
-  'pdf-visual-docx': 'Convert PDFs, Office documents, spreadsheets, presentations, images, and text files into a page-faithful Word copy. Preserve rendered page size, padding, margins, letterhead, logos, watermarks, signatures, and images as artwork; keep the letter body and recognized dates editable with OCR.',
+  'pdf-visual-docx': 'Reconstruct scanned PDFs and images as editable Word documents. Preserve page size, margins, letterheads, logos, faint watermarks, signatures, stamps, and images as artwork; place confidently recognized text back at its original positions, including headers and footers.',
   'pdf-text': 'Rebuild selectable PDF text; if a page is a scan, run local OCR and export editable text. Layout may change.',
   'ocr-pdf': 'Recognize scanned pages and add a hidden, searchable text layer.',
   'ocr-image': 'Read text from an image and edit or export the result.',

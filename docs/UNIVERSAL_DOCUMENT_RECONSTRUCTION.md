@@ -27,7 +27,7 @@ The product should distinguish two different outcomes:
 - Read each page's actual MediaBox/CropBox, rotation, UserUnit, and physical dimensions.
 - Preserve mixed page sizes and orientations within one PDF or output document.
 - Keep coordinates in a normalized page coordinate system and transform consistently between source pixels, PDF points, and Word EMUs.
-- Do not use fixed percentage bands to decide that headers or footers are never editable. Region classification must be layout-aware and configurable.
+- Do not use fixed percentage bands to decide that headers or footers are never editable. Current server and browser OCR paths now consider confidently recognized text across the full page; OCR confidence and valid word geometry determine inclusion.
 - Avoid changing source content when OCR confidence is low or a text region overlaps a logo, stamp, signature, watermark, or illustration.
 - Retain original handwriting and signatures as visual objects. Handwriting transcription, if offered, must be a separate editable text layer and must never replace the original mark.
 - Preserve watermarks as artwork, including pale colored, translucent, diagonal, and repeated watermarks that cross behind text. OCR cleanup must protect colored watermark pixels even when they overlap an OCR word box; ambiguous overlap should favor retaining the artwork over aggressive text erasure.
@@ -50,10 +50,19 @@ Automated checks should include output-openability, page count and geometry, tex
 
 This branch adds a non-destructive path for DOCX-to-visual-DOCX: it copies the native DOCX package rather than rasterizing it through PDF. A regression test protects that behavior.
 
-The existing scanned-PDF reconstruction still uses a full-page raster with OCR text overlays and has known limitations, including heuristic font sizing, limited paragraph semantics, and imperfect text/artwork separation. The current PDF OCR path also has a fixed vertical inclusion heuristic. Those limitations require separate, measured improvements; they are not solved by the DOCX preservation change.
+The existing scanned-PDF reconstruction still uses a full-page raster with OCR text overlays. This branch removes the fixed vertical OCR exclusion bands in both server and browser paths and estimates left/center/right line alignment from page-relative geometry. Font family inference, rich paragraph semantics, and text/artwork separation remain approximate; the current alignment heuristic is not a substitute for a full layout model.
 
 The current conversion service also applies deployment limits for uploads, page count, image pixels, concurrency, and processing time. Those are resource-safety limits, not universal format limits, and should be configurable according to the deployment's available resources.
 
 ## Delivery policy
 
 Do not advertise a format as fully structurally reconstructed until its own fixtures and visual regression tests pass. If a format can only be preserved as page artwork with editable OCR overlays, label it as visual reconstruction and explain the trade-off in the UI.
+
+
+## Native presentation and spreadsheet package preservation
+
+The conversion API must not label a rasterized PDF export as a structurally editable PowerPoint or spreadsheet. Native PPTX/XLSX package preservation is a separate output contract from visual Word reconstruction. The current branch preserves a DOCX source package for the visual-DOCX request; PowerPoint and spreadsheet inputs are still rendered by LibreOffice for visual-DOCX output. Their slide objects, cell formulas, styles, charts, and workbook relationships are not preserved in that Word output. A dedicated same-format/native-package output path and format-specific round-trip fixtures remain required before this feature can be called complete.
+
+## Visual regression status
+
+The branch currently has unit-level geometry, artwork-mask, and mixed-page-size assertions. A complete visual-regression gate still needs deterministic rendered reference fixtures and page-level image comparison (including tolerances for font rasterization), as well as real-document coverage across the supported formats. Unit assertions alone are not evidence of visual equivalence.

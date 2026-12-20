@@ -63,8 +63,13 @@ export function cleanOcrGlyphs(canvas, words) {
       const i = (y * width + x) * 4; const local = (y - regionTop) * regionWidth + x - regionLeft;
       if (original[i + 3] < 200) continue;
       const contrast = Math.max(Math.abs(original[i] - background[0]), Math.abs(original[i + 1] - background[1]), Math.abs(original[i + 2] - background[2]));
-      if (contrast > 14) candidate[local] = 1;
-      if (contrast > 100) { visited[local] = 1; queue.push(local); }
+      const chroma = Math.max(original[i], original[i + 1], original[i + 2]) - Math.min(original[i], original[i + 1], original[i + 2]);
+      const backgroundChroma = Math.max(...background) - Math.min(...background);
+      // Preserve colored watermark/seal pixels even when they cross an OCR word box.
+      // When unsure whether a pixel is colored artwork or glyph ink, retain the artwork.
+      const coloredArtwork = chroma > Math.max(22, backgroundChroma + 14) && contrast > 14;
+      if (contrast > 14 && !coloredArtwork) candidate[local] = 1;
+      if (contrast > 100 && !coloredArtwork) { visited[local] = 1; queue.push(local); }
     }
     for (let head = 0; head < queue.length; head++) {
       const index = queue[head]; const x = index % regionWidth; const y = Math.floor(index / regionWidth);

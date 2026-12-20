@@ -6,12 +6,28 @@ function median(values) {
   return values[Math.floor(values.length / 2)];
 }
 
+const DATE_LINE_RE = /(?:\b\d{1,2}[./-]\d{1,2}[./-]\d{2,4}\b|\b\d{4}[./-]\d{1,2}[./-]\d{1,2}\b|\b(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\b.*\b\d{1,4}\b|\b\d{1,4}\b.*\b(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\b)/i;
+
 export function cleanOcrGlyphs(canvas, words) {
   const context = canvas.getContext('2d', { willReadFrequently: true });
   const { width, height } = canvas;
   const image = context.getImageData(0, 0, width, height);
   const original = new Uint8ClampedArray(image.data);
-  const accepted = words.filter(word => word.text?.trim() && (Number(word.confidence) || 0) >= 75 && word.bbox);
+  // Keep date tokens editable even when a letter places its date above the body boundary.
+  const candidates = words.filter(word => word.text?.trim() && (Number(word.confidence) || 0) >= 75 && word.bbox);
+  const rows = [];
+  for (const word of candidates) {
+    const center = (word.bbox.y0 + word.bbox.y1) / 2;
+    const wordHeight = word.bbox.y1 - word.bbox.y0;
+    let row = rows.find(item => Math.abs(item.center - center) <= Math.max(item.height, wordHeight) * 0.65);
+    if (!row) { row = { center, height: wordHeight, words: [] }; rows.push(row); }
+    row.words.push(word);
+    row.center = row.words.reduce((sum, item) => sum + (item.bbox.y0 + item.bbox.y1) / 2, 0) / row.words.length;
+    row.height = Math.max(row.height, wordHeight);
+  }
+  const dateWords = new Set(rows.filter(row => DATE_LINE_RE.test(row.words.sort((a, b) => a.bbox.x0 - b.bbox.x0).map(word => word.text).join(' '))).flatMap(row => row.words));
+  // Preserve letterhead, logos, watermarks, signatures, and footer details as raster artwork.
+  const accepted = candidates.filter(word => dateWords.has(word) || (word.bbox.y0 >= height * 0.16 && word.bbox.y1 <= height * 0.94));
   const positioned = [];
   for (const word of accepted) {
     const { x0, y0, x1, y1 } = word.bbox;

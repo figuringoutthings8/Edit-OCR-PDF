@@ -12,6 +12,9 @@ services:
         value: "8000"
       - key: PAPERFLOW_SERVE_FRONTEND
         value: "true"
+      # This public, no-login API may be called by the app when its UI is hosted on another origin.
+      - key: CORS_ORIGINS
+        value: "*"
       - key: MAX_UPLOAD_MB
         value: "10"
       - key: JOB_TIMEOUT_SECONDS

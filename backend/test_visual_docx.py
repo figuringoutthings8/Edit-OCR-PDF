@@ -1,6 +1,7 @@
 from pathlib import Path
 from subprocess import CompletedProcess
 from zipfile import ZipFile
+from xml.etree import ElementTree as ET
 
 import pytest
 from docx import Document as WordDocument
@@ -117,8 +118,17 @@ def test_visual_docx_keeps_page_raster_and_separates_editable_text(tmp_path, mon
     assert "wp:anchor" in xml
     assert "OCR transcript words" in xml
     assert "EditableOCR" in xml
+    root = ET.fromstring(xml)
+    ns = {"wp": "http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing", "w": "http://schemas.openxmlformats.org/wordprocessingml/2006/main"}
+    anchor = root.find(".//wp:anchor", ns)
+    assert anchor.find("wp:positionH/wp:posOffset", ns).text == "0"
+    assert anchor.find("wp:positionV/wp:posOffset", ns).text == "0"
+    assert anchor.find("wp:extent", ns).attrib == {"cx": "1828800", "cy": "2743200"}
+    page_size = root.find(".//w:sectPr/w:pgSz", ns)
+    assert page_size.attrib[f"{{{ns['w']}}}w"] == "2880"
+    assert page_size.attrib[f"{{{ns['w']}}}h"] == "4320"
     assert raster_bytes
     assert len(document.part.package.image_parts) == 1
     embedded = Image.open(__import__("io").BytesIO(next(iter(document.part.package.image_parts)).blob))
     assert embedded.size == (600, 900)
-    assert any(command[:3] == ["pdftoppm", "-r", "300"] and "-png" in command for command in commands)
+    assert any(command[:3] == ["pdftoppm", "-r", "300"] and "-cropbox" in command and "-png" in command for command in commands)

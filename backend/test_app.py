@@ -32,6 +32,21 @@ def test_ocrmypdf_pdf_check_works_with_current_pikepdf_api(tmp_path):
     assert check_pdf(source) is True
 
 
+def test_pdf_page_sizes_use_visible_cropbox_and_rotation(tmp_path):
+    source = tmp_path / "source.pdf"
+    pdf = converter.canvas.Canvas(str(source), pagesize=(600, 800))
+    pdf.drawString(40, 760, "Visible page")
+    pdf.save()
+    cropped = tmp_path / "cropped.pdf"
+    from pikepdf import Array, open as open_pdf
+    with open_pdf(source) as document:
+        document.pages[0].obj["/CropBox"] = Array([20, 30, 580, 770])
+        document.pages[0].obj["/Rotate"] = 90
+        document.save(cropped)
+
+    assert converter.get_pdf_page_sizes_pt(cropped) == [(740.0, 560.0)]
+
+
 def test_rendered_page_sort_is_numeric_not_lexical(tmp_path):
     paths = [tmp_path / f"scan-page-{number}.png" for number in (1, 10, 2)]
     assert sorted(paths, key=converter.rendered_page_sort_key) == [

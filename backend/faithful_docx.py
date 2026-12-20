@@ -16,6 +16,7 @@ from PIL import Image
 
 VML_NS = "urn:schemas-microsoft-com:vml"
 OFFICE_NS = "urn:schemas-microsoft-com:office:office"
+MAX_WORD_PAGE_PT = 22 * 72
 DATE_LINE_RE = re.compile(
     r"(?:\b\d{1,2}[./-]\d{1,2}[./-]\d{2,4}\b|\b\d{4}[./-]\d{1,2}[./-]\d{1,2}\b|"
     r"\b(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|"
@@ -32,6 +33,12 @@ def _set_section(section, width, height):
     section.top_margin = section.bottom_margin = Inches(0)
     section.left_margin = section.right_margin = Inches(0)
     section.header_distance = section.footer_distance = Inches(0)
+
+
+def fit_page_to_word_limits(width_pt: float, height_pt: float) -> tuple[float, float]:
+    """Uniformly fit unusually large source pages inside Word's 22-inch page limit."""
+    scale = min(1.0, MAX_WORD_PAGE_PT / max(width_pt, height_pt))
+    return width_pt * scale, height_pt * scale
 
 
 def _float_picture_behind(run, image_path, width, height):
@@ -181,22 +188,27 @@ def _clean_and_ocr_page(image_path: Path, language: str, dpi: int):
         editable_lines.append((words, (x0, y0, x1, y1), text))
 
     mask = np.zeros((height, width), dtype=np.uint8)
-    gray = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY)
     for x0, y0, x1, y1 in word_boxes:
-        pad = 3
+        pad = 2
         left = max(0, x0 - pad); top = max(0, y0 - pad)
         right = min(width, x1 + pad); bottom = min(height, y1 + pad)
-        roi_rgb = rgb[top:bottom, left:right]
-        roi_gray = gray[top:bottom, left:right]
-        # Inpaint only near-black neutral glyph cores. Keep gray watermarks, colored marks,
-        # letterhead art, and antialiased page details in the original raster artwork.
-        neutral = (roi_rgb.max(axis=2).astype(np.int16) - roi_rgb.min(axis=2).astype(np.int16)) < 55
-        core = (roi_gray < 110) & neutral
-        mask[top:bottom, left:right] = np.maximum(mask[top:bottom, left:right], core.astype(np.uint8) * 255)
-    # Remove the antialiased edge pixels just outside the dark text cores so the OCR overlay
-    # does not look doubled; keep this to a one-pixel fringe to avoid damaging nearby artwork.
+        roi_rgb = rgb[top:bottom, left:right].astype(np.int16)
+        # Estimate local paper color. Grow only out from strong text cores through adjacent
+        # antialiased pixels; disconnected watermarks, stamps, and other artwork stay intact.
+        border = np.concatenate((roi_rgb[:1].reshape(-1, 3), roi_rgb[-1:].reshape(-1, 3), roi_rgb[:, :1].reshape(-1, 3), roi_rgb[:, -1:].reshape(-1, 3)))
+        background = np.median(border, axis=0)
+        contrast = np.max(np.abs(roi_rgb - background), axis=2)
+        candidate = (contrast > 14).astype(np.uint8)
+        core = (contrast > 100).astype(np.uint8)
+        count, labels = cv2.connectedComponents(candidate, connectivity=8)
+        if count > 1 and np.any(core):
+            core_labels = np.unique(labels[core > 0])
+            core_labels = core_labels[core_labels != 0]
+            glyphs = np.isin(labels, core_labels)
+            mask[top:bottom, left:right] = np.maximum(mask[top:bottom, left:right], glyphs.astype(np.uint8) * 255)
+    # Connected-component expansion removes antialiased glyph fringes without a broad dilation
+    # that could sweep disconnected watermarks, signatures, stamps, or page rules into the mask.
     if np.any(mask):
-        mask = cv2.dilate(mask, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3)), iterations=1)
         clean_bgr = cv2.inpaint(cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR), mask, 3, cv2.INPAINT_TELEA)
         cleaned = cv2.cvtColor(clean_bgr, cv2.COLOR_BGR2RGB)
     else:
@@ -239,11 +251,11 @@ def pdf_to_faithful_docx(
             px_width, px_height = page_image.size
         if page_sizes_pt and index < len(page_sizes_pt):
             page_width_pt, page_height_pt = page_sizes_pt[index]
-            page_width = Inches(page_width_pt / 72)
-            page_height = Inches(page_height_pt / 72)
         else:
-            page_width = Inches(px_width / dpi)
-            page_height = Inches(px_height / dpi)
+            page_width_pt, page_height_pt = px_width * 72 / dpi, px_height * 72 / dpi
+        page_width_pt, page_height_pt = fit_page_to_word_limits(page_width_pt, page_height_pt)
+        page_width = Inches(page_width_pt / 72)
+        page_height = Inches(page_height_pt / 72)
         _set_section(section, page_width, page_height)
 
         cleaned, lines = _clean_and_ocr_page(page_path, language, dpi)

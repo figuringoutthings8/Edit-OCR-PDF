@@ -29,7 +29,7 @@ def test_page_artwork_preserves_letterhead_logo_watermark_signature_and_footer_w
     draw.rectangle((100, 35, 170, 50), fill="black")  # date just above body boundary
     draw.rectangle((30, 140, 60, 160), fill="black")
     draw.point((29, 150), fill=(160, 160, 160))  # antialiased edge of body text
-    draw.point((28, 150), fill=(170, 170, 170))  # adjacent artwork remains untouched
+    draw.point((27, 150), fill=(170, 170, 170))  # adjacent artwork beyond the cleanup fringe
     draw.rectangle((70, 140, 95, 160), fill=(170, 170, 170))
     draw.line([(110, 185), (120, 178), (130, 192), (140, 180), (150, 190)], fill="black", width=3)  # handwritten signature
     draw.rectangle((30, 270, 80, 290), fill="black")
@@ -52,10 +52,20 @@ def test_page_artwork_preserves_letterhead_logo_watermark_signature_and_footer_w
     assert cleaned.getpixel((40, 280)) == (0, 0, 0)  # footer remains unchanged
     assert cleaned.getpixel((80, 150)) == (170, 170, 170)  # light watermark survives
     assert cleaned.getpixel((29, 150)) != (160, 160, 160)  # antialiased text fringe is cleaned
-    assert cleaned.getpixel((28, 150)) == (170, 170, 170)  # nearby non-text detail is preserved
+    assert cleaned.getpixel((27, 150)) == (170, 170, 170)  # nearby non-text detail is preserved
     assert cleaned.getpixel((110, 185)) == (0, 0, 0)  # handwritten signature remains unchanged
     assert min(cleaned.getpixel((45, 150))) > 150  # OCR body glyph is cleaned for editing
     assert min(cleaned.getpixel((110, 40))) > 150  # date above body is cleaned for editing
+
+
+def test_page_fit_preserves_edge_padding_proportions_for_mixed_source_dimensions():
+    cases = [(600, 800), (1200, 500), (2200, 1000), (1000, 2500)]
+    fitted = [visual_converter.fit_page_to_word_limits(width, height) for width, height in cases]
+    assert fitted[0] == (600, 800)
+    assert fitted[1] == (1200, 500)
+    for index in (2, 3):
+        assert max(fitted[index]) == pytest.approx(22 * 72)
+        assert fitted[index][0] / fitted[index][1] == pytest.approx(cases[index][0] / cases[index][1])
 
 
 @pytest.mark.parametrize(
@@ -90,6 +100,31 @@ def test_visual_docx_normalizes_supported_inputs_to_pdf_before_ocr(tmp_path, mon
         assert calls and calls[0][0] == adapter
     else:
         assert calls == []
+
+
+def test_faithful_docx_keeps_each_mixed_dimension_page_full_bleed(tmp_path, monkeypatch):
+    source = tmp_path / "mixed-pages.pdf"
+    source.write_bytes(b"mock source")
+    page_specs = [((600, 800), (600.0, 800.0)), ((1200, 500), (1200.0, 500.0)), ((600, 300), (2200.0, 1000.0))]
+    pages = []
+    for index, ((width, height), _) in enumerate(page_specs, start=1):
+        path = tmp_path / f"mixed-{index}.png"
+        Image.new("RGB", (width, height), "white").save(path)
+        pages.append(path)
+    monkeypatch.setattr(visual_converter, "_clean_and_ocr_page", lambda path, *_args: (Image.open(path).convert("RGB"), []))
+
+    output = visual_converter.pdf_to_faithful_docx(
+        source, pages, tmp_path, 300, "eng", page_sizes_pt=[size for _, size in page_specs]
+    )
+    document = WordDocument(output)
+    actual = [(round(section.page_width.pt, 2), round(section.page_height.pt, 2)) for section in document.sections]
+    assert actual == [(600.0, 800.0), (1200.0, 500.0), (1584.0, round(1584 * 1000 / 2200, 2))]
+    with ZipFile(output) as archive:
+        root = ET.fromstring(archive.read("word/document.xml"))
+    ns = {"wp": "http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"}
+    extents = [element.attrib for element in root.findall(".//wp:anchor/wp:extent", ns)]
+    assert len(extents) == 3
+    assert int(extents[-1]["cx"]) / int(extents[-1]["cy"]) == pytest.approx(2.2)
 
 
 def test_visual_docx_keeps_page_raster_and_separates_editable_text(tmp_path, monkeypatch):

@@ -54,6 +54,36 @@ def test_rendered_page_sort_is_numeric_not_lexical(tmp_path):
     ]
 
 
+def test_chunked_conversion_upload_is_bounded_before_multipart_parse(monkeypatch):
+    monkeypatch.setattr(converter, "MAX_UPLOAD_BYTES", 64)
+    monkeypatch.setattr(converter, "MAX_UPLOAD_MB", 1)
+
+    boundary = b"security-audit"
+    body = (
+        b"--" + boundary + b"\r\nContent-Disposition: form-data; name=\"file\"; filename=\"large.pdf\"\r\n"
+        b"Content-Type: application/pdf\r\n\r\n" + b"x" * (1200 * 1024) + b"\r\n--" + boundary + b"--\r\n"
+    )
+
+    def chunks():
+        yield body[:600 * 1024]
+        yield body[600 * 1024:]
+
+    response = client.post(
+        "/api/convert",
+        content=chunks(),
+        headers={"Content-Type": "multipart/form-data; boundary=security-audit"},
+    )
+
+    assert response.status_code == 413
+    assert response.json()["detail"] == "Request exceeds the 1 MB upload limit."
+
+
+def test_cors_rejects_unlisted_browser_origins():
+    response = client.get("/api/health", headers={"Origin": "https://untrusted.example"})
+
+    assert "access-control-allow-origin" not in response.headers
+
+
 def test_health_reports_server_software():
     response = client.get("/api/health")
     assert response.status_code == 200
@@ -102,6 +132,9 @@ def test_conversion_job_files_are_removed_after_download_and_response_is_not_cac
     assert response.content.startswith(b"%PDF-")
     assert response.headers["cache-control"] == "no-store, private, max-age=0"
     assert response.headers["pragma"] == "no-cache"
+    assert response.headers["x-content-type-options"] == "nosniff"
+    assert response.headers["x-frame-options"] == "DENY"
+    assert response.headers["referrer-policy"] == "no-referrer"
     assert not job_dir.exists()
 
 

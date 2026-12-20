@@ -6,6 +6,11 @@ function median(values) {
   return values[Math.floor(values.length / 2)];
 }
 
+export function fitPageToWordLimits(widthPt, heightPt) {
+  const scale = Math.min(1, (22 * 72) / Math.max(widthPt, heightPt));
+  return [widthPt * scale, heightPt * scale];
+}
+
 const DATE_LINE_RE = /(?:\b\d{1,2}[./-]\d{1,2}[./-]\d{2,4}\b|\b\d{4}[./-]\d{1,2}[./-]\d{1,2}\b|\b(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\b.*\b\d{1,4}\b|\b\d{1,4}\b.*\b(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\b)/i;
 
 export function cleanOcrGlyphs(canvas, words) {
@@ -43,16 +48,32 @@ export function cleanOcrGlyphs(canvas, words) {
         for (let c = 0; c < 3; c++) border[c].push(original[i + c]);
       }
     }
-    const background = border.map(median);
-    const ink = [[], [], []];
-    for (let y = top; y < bottom; y++) for (let x = left; x < right; x++) {
-      const i = (y * width + x) * 4;
-      const max = Math.max(original[i], original[i + 1], original[i + 2]);
-      const min = Math.min(original[i], original[i + 1], original[i + 2]);
-      if (max < 175 && max - min < 60) {
-        for (let c = 0; c < 3; c++) ink[c].push(original[i + c]);
-        for (let c = 0; c < 3; c++) image.data[i + c] = background[c];
+    const background = border.map(median); const padEdge = 1;
+    const regionLeft = Math.max(0, left - padEdge); const regionTop = Math.max(0, top - padEdge);
+    const regionRight = Math.min(width, right + padEdge); const regionBottom = Math.min(height, bottom + padEdge);
+    const regionWidth = regionRight - regionLeft; const regionHeight = regionBottom - regionTop;
+    const candidate = new Uint8Array(regionWidth * regionHeight); const visited = new Uint8Array(regionWidth * regionHeight); const queue = [];
+    for (let y = regionTop; y < regionBottom; y++) for (let x = regionLeft; x < regionRight; x++) {
+      const i = (y * width + x) * 4; const local = (y - regionTop) * regionWidth + x - regionLeft;
+      if (original[i + 3] < 200) continue;
+      const contrast = Math.max(Math.abs(original[i] - background[0]), Math.abs(original[i + 1] - background[1]), Math.abs(original[i + 2] - background[2]));
+      if (contrast > 14) candidate[local] = 1;
+      if (contrast > 100) { visited[local] = 1; queue.push(local); }
+    }
+    for (let head = 0; head < queue.length; head++) {
+      const index = queue[head]; const x = index % regionWidth; const y = Math.floor(index / regionWidth);
+      for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+        const nx = x + dx; const ny = y + dy;
+        if (nx < 0 || nx >= regionWidth || ny < 0 || ny >= regionHeight) continue;
+        const next = ny * regionWidth + nx;
+        if (!visited[next] && candidate[next]) { visited[next] = 1; queue.push(next); }
       }
+    }
+    const ink = [[], [], []];
+    for (let index = 0; index < visited.length; index++) if (visited[index]) {
+      const x = regionLeft + index % regionWidth; const y = regionTop + Math.floor(index / regionWidth); const i = (y * width + x) * 4;
+      for (let c = 0; c < 3; c++) ink[c].push(original[i + c]);
+      for (let c = 0; c < 3; c++) image.data[i + c] = background[c];
     }
     const color = ink[0].length ? ink.map(channel => Math.round(median(channel)).toString(16).padStart(2, '0')).join('').toUpperCase() : '202020';
     positioned.push({ text: word.text.trim(), left, top, right, bottom, color: color || '202020' });
@@ -98,7 +119,8 @@ export async function makePositionedPdfDocx(file, onProgress, {
       const png = await new Promise((resolve, reject) => canvas.toBlob(blob => blob ? resolve(blob) : reject(new Error(`Could not render PDF page ${index} for Word export.`)), 'image/png'));
       const imageBytes = new Uint8Array(await png.arrayBuffer());
       canvas.width = 0; canvas.height = 0;
-      const pageWidthPt = baseViewport.width; const pageHeightPt = baseViewport.height;
+      const [pageWidthPt, pageHeightPt] = fitPageToWordLimits(baseViewport.width, baseViewport.height);
+      const pageScale = pageWidthPt / baseViewport.width;
       const children = [new ImageRun({
         data: imageBytes, type: 'png', transformation: { width: pageWidthPt * 96 / 72, height: pageHeightPt * 96 / 72 },
         floating: {
@@ -109,15 +131,16 @@ export async function makePositionedPdfDocx(file, onProgress, {
         },
       })];
       boxes.forEach((box, boxIndex) => {
-        const x = box.left / scale;
-        const y = box.top / scale;
-        const glyphHeight = Math.max(5, (box.bottom - box.top) / scale);
-        const fontSize = Math.max(6, Math.min(24, glyphHeight * 1.25));
-        const textWidth = Math.max((box.right - box.left) / scale + 2, box.text.length * fontSize * 0.52 + 2);
-        const textHeight = Math.max(glyphHeight + 3, fontSize * 1.4);
+        const x = box.left / scale * pageScale;
+        const y = box.top / scale * pageScale;
+        const sourceGlyphHeight = Math.max(5, (box.bottom - box.top) / scale);
+        const glyphHeight = sourceGlyphHeight * pageScale;
+        const fontSize = Math.max(6, Math.min(24, sourceGlyphHeight * 1.25)) * pageScale;
+        const textWidth = Math.max((box.right - box.left) / scale * pageScale + 2 * pageScale, box.text.length * fontSize * 0.52 + 2 * pageScale);
+        const textHeight = Math.max(glyphHeight + 3 * pageScale, fontSize * 1.4);
         children.push(new Textbox({
           style: {
-            position: 'absolute', left: `${x.toFixed(2)}pt`, top: `${Math.max(0, y - 1).toFixed(2)}pt`,
+            position: 'absolute', left: `${x.toFixed(2)}pt`, top: `${Math.max(0, y - pageScale).toFixed(2)}pt`,
             width: `${textWidth.toFixed(2)}pt`, height: `${textHeight.toFixed(2)}pt`,
             positionHorizontal: 'absolute', positionHorizontalRelative: 'page',
             positionVertical: 'absolute', positionVerticalRelative: 'page',

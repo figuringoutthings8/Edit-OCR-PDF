@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { unzipSync } from 'fflate';
-import { cleanOcrGlyphs, makePositionedPdfDocx } from '../src/visualDocx.js';
+import { cleanOcrGlyphs, fitPageToWordLimits, makePositionedPdfDocx } from '../src/visualDocx.js';
 
 const onePixelPng = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/RZsAAAAASUVORK5CYII=', 'base64');
 
@@ -25,6 +25,17 @@ class MockCanvas {
   toBlob(callback) { callback(new Blob([onePixelPng], { type: 'image/png' })); }
 }
 
+test('fits portrait, landscape, and oversized pages uniformly without changing edge-padding proportions', () => {
+  const cases = [[600, 800], [1200, 500], [2200, 1000], [1000, 2500]];
+  const fitted = cases.map(([width, height]) => fitPageToWordLimits(width, height));
+  assert.deepEqual(fitted[0], [600, 800]);
+  assert.deepEqual(fitted[1], [1200, 500]);
+  for (let i = 2; i < cases.length; i++) {
+    assert.ok(Math.abs(Math.max(...fitted[i]) - 22 * 72) < 1e-9);
+    assert.ok(Math.abs(fitted[i][0] / fitted[i][1] - cases[i][0] / cases[i][1]) < 1e-12);
+  }
+});
+
 test('keeps header and footer OCR as page artwork while retaining body OCR as editable text', () => {
   const canvas = new MockCanvas(); canvas.width = 100; canvas.height = 100;
   const editable = cleanOcrGlyphs(canvas, [
@@ -36,6 +47,19 @@ test('keeps header and footer OCR as page artwork while retaining body OCR as ed
     { text: 'Footer', confidence: 99, bbox: { x0: 10, y0: 96, x1: 60, y1: 99 } },
   ]);
   assert.deepEqual(editable.map(word => word.text), ['5', 'January', '2025', 'Body text']);
+});
+
+test('removes antialiased original glyph pixels to prevent a shadow after OCR text is edited', () => {
+  const canvas = new MockCanvas(); canvas.width = 100; canvas.height = 100;
+  const setPixel = (x, y, rgb) => canvas.pixels.set([...rgb, 255], (y * canvas.width + x) * 4);
+  for (let y = 40; y < 50; y++) for (let x = 20; x < 30; x++) setPixel(x, y, [0, 0, 0]);
+  setPixel(19, 45, [160, 160, 160]); // antialiased edge from the original printed glyph
+  setPixel(18, 45, [170, 170, 170]); // outside the minimal cleanup fringe
+
+  cleanOcrGlyphs(canvas, [{ text: 'Body', confidence: 99, bbox: { x0: 20, y0: 40, x1: 30, y1: 50 } }]);
+  const pixelAt = (x, y) => Array.from(canvas.pixels.slice((y * canvas.width + x) * 4, (y * canvas.width + x) * 4 + 3));
+  assert.deepEqual(pixelAt(19, 45), [255, 255, 255]);
+  assert.deepEqual(pixelAt(18, 45), [170, 170, 170]);
 });
 
 test('creates a valid page-artwork DOCX with positioned editable OCR text', async () => {

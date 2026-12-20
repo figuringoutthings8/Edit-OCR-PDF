@@ -198,13 +198,19 @@ def _clean_and_ocr_page(image_path: Path, language: str, dpi: int):
         border = np.concatenate((roi_rgb[:1].reshape(-1, 3), roi_rgb[-1:].reshape(-1, 3), roi_rgb[:, :1].reshape(-1, 3), roi_rgb[:, -1:].reshape(-1, 3)))
         background = np.median(border, axis=0)
         contrast = np.max(np.abs(roi_rgb - background), axis=2)
-        candidate = (contrast > 14).astype(np.uint8)
-        core = (contrast > 100).astype(np.uint8)
+        # Preserve colored artwork (especially pale colored watermarks) even when it
+        # crosses a text box. OCR cleanup must never treat a colored seal/watermark as
+        # removable glyph ink merely because it touches a dark character.
+        chroma = roi_rgb.max(axis=2) - roi_rgb.min(axis=2)
+        background_chroma = int(np.max(background) - np.min(background))
+        colored_artwork = (chroma > max(22, background_chroma + 14)) & (contrast > 14)
+        candidate = ((contrast > 14) & ~colored_artwork).astype(np.uint8)
+        core = ((contrast > 100) & ~colored_artwork).astype(np.uint8)
         count, labels = cv2.connectedComponents(candidate, connectivity=8)
         if count > 1 and np.any(core):
             core_labels = np.unique(labels[core > 0])
             core_labels = core_labels[core_labels != 0]
-            glyphs = np.isin(labels, core_labels)
+            glyphs = np.isin(labels, core_labels) & ~colored_artwork
             mask[top:bottom, left:right] = np.maximum(mask[top:bottom, left:right], glyphs.astype(np.uint8) * 255)
     # Connected-component expansion removes antialiased glyph fringes without a broad dilation
     # that could sweep disconnected watermarks, signatures, stamps, or page rules into the mask.

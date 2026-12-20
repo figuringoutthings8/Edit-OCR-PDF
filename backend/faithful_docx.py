@@ -85,7 +85,8 @@ def _add_textbox(paragraph, shape_id, box, text, page_width_pt, page_height_pt, 
     font_size = max(6.5, min(24, height_px * scale_y * 1.28))
     width = max(12, (right_px - x_px) * scale_x + 4, len(text) * font_size * 0.52 + 2)
     height = max(font_size * 1.45, height_px * scale_y + 3)
-    is_heading = len(text) >= 7 and text.upper() == text and any(ch.isalpha() for ch in text)
+    # OCR capitalization is not evidence of bold or underlined typography. Preserve the
+    # measured visual position and ink color without inventing emphasis that may not exist.
 
     pict = OxmlElement("w:pict")
     shape_type = etree.SubElement(pict, etree.QName(VML_NS, "shapetype"), id="_x0000_t202", coordsize="21600,21600")
@@ -129,11 +130,6 @@ def _add_textbox(paragraph, shape_id, box, text, page_width_pt, page_height_pt, 
     ink = OxmlElement("w:color")
     ink.set(qn("w:val"), color)
     rpr.append(ink)
-    if is_heading:
-        rpr.append(OxmlElement("w:b"))
-        underline = OxmlElement("w:u")
-        underline.set(qn("w:val"), "single")
-        rpr.append(underline)
     run.append(rpr)
     value = OxmlElement("w:t")
     value.set("{http://www.w3.org/XML/1998/namespace}space", "preserve")

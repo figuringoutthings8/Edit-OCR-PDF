@@ -31,6 +31,7 @@ The product should distinguish two different outcomes:
 - Avoid changing source content when OCR confidence is low or a text region overlaps a logo, stamp, signature, watermark, or illustration.
 - Retain original handwriting and signatures as visual objects. Handwriting transcription, if offered, must be a separate editable text layer and must never replace the original mark.
 - Preserve watermarks as artwork, including pale colored, translucent, diagonal, and repeated watermarks that cross behind text. OCR cleanup must protect colored watermark pixels even when they overlap an OCR word box; ambiguous overlap should favor retaining the artwork over aggressive text erasure.
+- Apply the same colored-artwork protection in both server-side Python OCR cleanup and the in-browser JavaScript fallback so output behavior does not change merely because the user switched execution paths.
 - Preserve source colors and estimate fonts conservatively; report font substitutions and uncertain formatting.
 
 ## Verification and quality gates

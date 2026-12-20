@@ -12,9 +12,9 @@ services:
         value: "8000"
       - key: PAPERFLOW_SERVE_FRONTEND
         value: "true"
-      # This public, no-login API may be called by the app when its UI is hosted on another origin.
+      # Keep browser API access limited to the deployed app origin; add explicit origins for a separate UI.
       - key: CORS_ORIGINS
-        value: "*"
+        value: "https://paperflow-2g88.onrender.com"
       - key: MAX_UPLOAD_MB
         value: "10"
       - key: JOB_TIMEOUT_SECONDS

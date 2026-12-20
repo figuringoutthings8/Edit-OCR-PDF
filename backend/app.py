@@ -21,7 +21,7 @@ from docx.enum.text import WD_ALIGN_PARAGRAPH, WD_LINE_SPACING
 from docx.shared import Inches, Pt
 from fastapi import FastAPI, Header, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from PIL import Image as PILImage
 from reportlab.lib.pagesizes import A4
@@ -49,6 +49,10 @@ ALLOWED_TARGETS = {"pdf", "docx", "txt", "jpg", "png", "searchable-pdf", "visual
 OFFICE_EXTENSIONS = {"doc", "docx", "odt", "rtf", "ppt", "pptx", "odp", "xls", "xlsx", "ods", "csv"}
 IMAGE_EXTENSIONS = {"png", "jpg", "jpeg", "webp", "tif", "tiff", "bmp"}
 
+class RequestBodyTooLarge(Exception):
+    """The incoming multipart request exceeded its bounded size before parsing."""
+
+
 app = FastAPI(title=APP_NAME, version="1.0.0", docs_url="/api/docs", openapi_url="/api/openapi.json")
 app.add_middleware(
     CORSMiddleware,
@@ -67,7 +71,48 @@ async def prevent_api_caching(request: Request, call_next):
     if request.url.path.startswith("/api/"):
         response.headers["Cache-Control"] = "no-store, private, max-age=0"
         response.headers["Pragma"] = "no-cache"
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["X-Frame-Options"] = "DENY"
+    response.headers["Referrer-Policy"] = "no-referrer"
+    response.headers["Permissions-Policy"] = "camera=(), microphone=(), geolocation=()"
     return response
+
+
+@app.exception_handler(RequestBodyTooLarge)
+async def reject_oversized_request(request: Request, exc: RequestBodyTooLarge):
+    return JSONResponse(status_code=413, content={"detail": f"Request exceeds the {MAX_UPLOAD_MB} MB upload limit."})
+
+
+@app.middleware("http")
+async def bound_conversion_request_body(request: Request, call_next):
+    if request.method != "POST" or request.url.path != "/api/convert":
+        return await call_next(request)
+    maximum = MAX_UPLOAD_BYTES + 1024 * 1024  # allow multipart headers and field delimiters
+    content_length = request.headers.get("content-length")
+    declared_oversized = False
+    if content_length:
+        try:
+            declared_oversized = int(content_length) > maximum
+        except ValueError:
+            pass  # The route returns a controlled 400 for malformed Content-Length.
+    receive = request.receive
+    received = 0
+
+    async def receive_with_limit():
+        nonlocal received
+        if declared_oversized:
+            request.scope.setdefault("state", {})["body_too_large"] = True
+            raise RequestBodyTooLarge()
+        message = await receive()
+        if message["type"] == "http.request":
+            received += len(message.get("body", b""))
+            if received > maximum:
+                request.scope.setdefault("state", {})["body_too_large"] = True
+                raise RequestBodyTooLarge()
+        return message
+
+    request._receive = receive_with_limit
+    return await call_next(request)
 
 
 class ConversionError(Exception):
@@ -515,7 +560,11 @@ async def convert_endpoint(
             raise HTTPException(status_code=413, detail=f"Request exceeds the {MAX_UPLOAD_MB} MB upload limit.")
     try:
         form = await request.form(max_files=MAX_IMAGE_FILES, max_fields=8, max_part_size=64 * 1024)
+    except RequestBodyTooLarge:
+        raise
     except Exception as exc:
+        if request.scope.get("state", {}).get("body_too_large"):
+            raise RequestBodyTooLarge() from exc
         raise HTTPException(status_code=400, detail="Invalid or excessive multipart form data.") from exc
     uploads = form.getlist("files")
     single_upload = form.get("file")

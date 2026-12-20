@@ -46,7 +46,7 @@ def test_page_artwork_preserves_letterhead_logo_watermark_signature_and_footer_w
 
     cleaned, lines = visual_converter._clean_and_ocr_page(page, "eng", 300)
 
-    assert [text for _, text, _, _ in lines] == ["12/01/2025", "BODYTEXT"]
+    assert [text for _, text, _, _, _ in lines] == ["12/01/2025", "BODYTEXT"]
     assert cleaned.getpixel((40, 30)) == (0, 0, 0)  # letterhead remains unchanged
     assert cleaned.getpixel((130, 20)) == (30, 100, 190)  # logo artwork remains unchanged
     assert cleaned.getpixel((40, 280)) == (0, 0, 0)  # footer remains unchanged
@@ -127,8 +127,10 @@ def test_lines_in_the_same_ocr_paragraph_share_a_consistent_font_size(tmp_path, 
     Image.new("RGB", (600, 900), "white").save(page)
     paragraph_key = (1, 1)
     lines = [
-        ((80, 150, 500, 174), "First line", "202020", paragraph_key),
-        ((80, 185, 300, 209), "Second line", "202020", paragraph_key),
+        ((80, 150, 180, 174), "First", "202020", paragraph_key, (1, 1, 1)),
+        ((190, 150, 260, 174), "line", "202020", paragraph_key, (1, 1, 1)),
+        ((80, 185, 200, 209), "Second", "202020", paragraph_key, (1, 1, 2)),
+        ((210, 185, 280, 209), "line", "202020", paragraph_key, (1, 1, 2)),
     ]
     monkeypatch.setattr(visual_converter, "_clean_and_ocr_page", lambda *_args: (Image.new("RGB", (600, 900), "white"), lines))
 
@@ -140,12 +142,14 @@ def test_lines_in_the_same_ocr_paragraph_share_a_consistent_font_size(tmp_path, 
         "v": "urn:schemas-microsoft-com:vml",
     }
     font_sizes = [node.get(f"{{{ns['w']}}}val") for node in root.findall(".//w:txbxContent//w:sz", ns)]
-    assert len(font_sizes) == 2
-    assert font_sizes[0] == font_sizes[1]
+    assert len(font_sizes) == 4
+    assert len(set(font_sizes)) == 1
     shapes = root.findall(".//v:shape", ns)
     styles = [shape.get("style") for shape in shapes if shape.get("id", "").startswith("EditableOCR")]
-    assert len(styles) == 2
-    assert all("margin-left:19.200pt" in style for style in styles)
+    assert len(styles) == 4
+    assert styles[0].startswith("position:absolute;margin-left:19.200pt")
+    assert styles[1].startswith("position:absolute;margin-left:45.600pt")
+    assert styles[2].startswith("position:absolute;margin-left:19.200pt")
 
 
 def test_faithful_docx_keeps_each_mixed_dimension_page_full_bleed(tmp_path, monkeypatch):
@@ -201,7 +205,7 @@ def test_visual_docx_keeps_page_raster_and_separates_editable_text(tmp_path, mon
     with ZipFile(output) as archive:
         xml = archive.read("word/document.xml").decode("utf-8")
     assert "wp:anchor" in xml
-    assert "OCR transcript words" in xml
+    assert all(word in xml for word in ("OCR", "transcript", "words"))
     assert "EditableOCR" in xml
     root = ET.fromstring(xml)
     ns = {"wp": "http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing", "w": "http://schemas.openxmlformats.org/wordprocessingml/2006/main"}

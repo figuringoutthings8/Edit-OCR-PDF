@@ -30,16 +30,29 @@ export function estimatedTextWidthEm(text) {
   return Math.max(units, 1);
 }
 
+export function fitOcrLineFont(words, renderScale) {
+  if (!words.length) return 8;
+  const left = Math.min(...words.map(word => word.left));
+  const top = Math.min(...words.map(word => word.top));
+  const right = Math.max(...words.map(word => word.right));
+  const bottom = Math.max(...words.map(word => word.bottom));
+  const text = words.map(word => word.text).join(' ');
+  const widthPt = pdfViewportPixelsToPoints((right - left) / renderScale);
+  const heightPt = pdfViewportPixelsToPoints((bottom - top) / renderScale);
+  return Math.max(0.5, Math.min(24, heightPt * 0.76, widthPt / estimatedTextWidthEm(text) * 0.96));
+}
+
 export function fitOcrWordBox(box, renderScale, pageScale, pageWidthPt, pageHeightPt, lineFontSizeCap = null) {
   const x = Math.min(Math.max(0, pdfViewportPixelsToPoints(box.left / renderScale) * pageScale), Math.max(0, pageWidthPt - 1));
   const y = Math.min(Math.max(0, pdfViewportPixelsToPoints(box.top / renderScale) * pageScale), Math.max(0, pageHeightPt - 1));
   const sourceWidth = Math.max(1, pdfViewportPixelsToPoints((box.right - box.left) / renderScale));
   const sourceHeight = Math.max(1, pdfViewportPixelsToPoints((box.bottom - box.top) / renderScale));
-  const width = Math.max(1, Math.min(sourceWidth * pageScale, pageWidthPt - x));
-  const heightLimit = lineFontSizeCap ?? sourceHeight * 0.76;
-  const fontSize = Math.max(0.5, Math.min(
-    24, heightLimit, sourceWidth / estimatedTextWidthEm(box.text) * 0.96,
-  ) * pageScale);
+  const fontLimit = lineFontSizeCap == null
+    ? Math.min(sourceHeight * 0.76, sourceWidth / estimatedTextWidthEm(box.text) * 0.96)
+    : lineFontSizeCap;
+  const fontSize = Math.max(0.5, Math.min(24, fontLimit) * pageScale);
+  const naturalTextWidth = estimatedTextWidthEm(box.text) * fontSize + 0.5 * pageScale;
+  const width = Math.max(1, Math.min(pageWidthPt - x, Math.max(sourceWidth * pageScale, naturalTextWidth)));
   const height = Math.max(sourceHeight * pageScale + 2 * pageScale, fontSize * 1.4);
   return { x, y, width, height, fontSize };
 }
@@ -160,14 +173,14 @@ export async function makePositionedPdfDocx(file, onProgress, {
       const [pageWidthPt, pageHeightPt] = fitPageToWordLimits(sourcePageWidthPt, sourcePageHeightPt);
       // This ratio is only the uniform Word-size cap; CSS-pixel-to-point conversion is already done.
       const pageScale = pageWidthPt / sourcePageWidthPt;
-      const lineGlyphHeights = new Map();
+      const wordsByLine = new Map();
       boxes.forEach(box => {
-        const heights = lineGlyphHeights.get(box.lineIndex) || [];
-        heights.push(pdfViewportPixelsToPoints((box.bottom - box.top) / scale));
-        lineGlyphHeights.set(box.lineIndex, heights);
+        const words = wordsByLine.get(box.lineIndex) || [];
+        words.push(box);
+        wordsByLine.set(box.lineIndex, words);
       });
-      const lineFontCaps = new Map([...lineGlyphHeights].map(([lineIndex, heights]) => [
-        lineIndex, median(heights) * 0.76,
+      const lineFontCaps = new Map([...wordsByLine].map(([lineIndex, words]) => [
+        lineIndex, fitOcrLineFont(words, scale),
       ]));
       const children = [new ImageRun({
         data: imageBytes, type: 'png', transformation: { width: pageWidthPt * 96 / 72, height: pageHeightPt * 96 / 72 },

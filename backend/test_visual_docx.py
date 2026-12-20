@@ -3,9 +3,10 @@ from subprocess import CompletedProcess
 from zipfile import ZipFile
 
 from docx import Document as WordDocument
-from PIL import Image
+from PIL import Image, ImageDraw
 
 import app as converter
+import faithful_docx as visual_converter
 
 
 def fake_ocr_data(text="OCR transcript words"):
@@ -16,6 +17,33 @@ def fake_ocr_data(text="OCR transcript words"):
         "width": [70] * len(words), "height": [24] * len(words),
         "block_num": [1] * len(words), "par_num": [1] * len(words), "line_num": [1] * len(words),
     }
+
+
+def test_page_artwork_preserves_letterhead_watermark_and_footer_while_cleaning_body_text(tmp_path, monkeypatch):
+    raster = Image.new("RGB", (200, 300), "white")
+    draw = ImageDraw.Draw(raster)
+    draw.rectangle((30, 20, 80, 40), fill="black")
+    draw.rectangle((30, 140, 60, 160), fill="black")
+    draw.rectangle((70, 140, 95, 160), fill=(170, 170, 170))
+    draw.rectangle((30, 270, 80, 290), fill="black")
+    page = tmp_path / "features.png"
+    raster.save(page)
+    data = {
+        "text": ["LETTERHEAD", "BODYTEXT", "FOOTER"],
+        "conf": ["95", "95", "95"],
+        "left": [30, 30, 30], "top": [20, 140, 270],
+        "width": [50, 65, 50], "height": [20, 20, 20],
+        "block_num": [1, 1, 1], "par_num": [1, 1, 1], "line_num": [1, 2, 3],
+    }
+    monkeypatch.setattr(converter.pytesseract, "image_to_data", lambda *_args, **_kwargs: data)
+
+    cleaned, lines = visual_converter._clean_and_ocr_page(page, "eng", 300)
+
+    assert [text for _, text, _ in lines] == ["BODYTEXT"]
+    assert cleaned.getpixel((40, 30)) == (0, 0, 0)  # letterhead remains unchanged
+    assert cleaned.getpixel((40, 280)) == (0, 0, 0)  # footer remains unchanged
+    assert cleaned.getpixel((80, 150)) == (170, 170, 170)  # light watermark survives
+    assert min(cleaned.getpixel((45, 150))) > 150  # OCR body glyph is cleaned for editing
 
 
 def test_visual_docx_keeps_page_raster_and_separates_editable_text(tmp_path, monkeypatch):

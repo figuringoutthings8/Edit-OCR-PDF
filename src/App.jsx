@@ -26,7 +26,7 @@ const TOOL_GROUPS = [
   { title: 'Convert from PDF', tools: [
     { id: 'pdf-image', label: 'PDF to JPG', icon: FileImage, accepts: '.pdf', formats: 'PDF', tone: 'orange' },
     { id: 'pdf-png', label: 'PDF to PNG · 200 DPI', icon: FileImage, accepts: '.pdf', formats: 'PDF', tone: 'violet' },
-    { id: 'pdf-visual-docx', label: 'PDF to Word (visual)', icon: BookOpenText, accepts: '.pdf', formats: 'PDF', tone: 'pink' },
+    { id: 'pdf-visual-docx', label: 'Any document to Word (visual)', icon: BookOpenText, accepts: '.pdf,.doc,.docx,.odt,.rtf,.ppt,.pptx,.odp,.xls,.xlsx,.ods,.csv,.txt,.md,.png,.jpg,.jpeg,.webp,.tif,.tiff,.bmp', formats: 'PDF, Office, images, TXT, MD', tone: 'pink' },
     { id: 'pdf-text', label: 'PDF to Word (editable)', icon: BookOpenText, accepts: '.pdf', formats: 'PDF', tone: 'blue' },
   ]},
   { title: 'OCR & edit', tools: [
@@ -41,7 +41,7 @@ const toolDescriptions = {
   'text-pdf': 'Turn plain text or Markdown into a PDF.',
   'pdf-image': 'Export every PDF page as a high-resolution JPG.',
   'pdf-png': 'Lossless PNG page renders at 200 DPI; unlike JPG, PNG adds no compression artifacts.',
-  'pdf-visual-docx': 'Keep each page’s letterhead, logo, watermark, signature, and other artwork intact; the letter body and recognized date remain editable OCR text boxes. Proofread the OCR result; page layout stays fixed.',
+  'pdf-visual-docx': 'Convert PDFs, Office documents, spreadsheets, presentations, images, and text files into a page-faithful Word copy. Preserve rendered page size, padding, margins, letterhead, logos, watermarks, signatures, and images as artwork; keep the letter body and recognized dates editable with OCR.',
   'pdf-text': 'Rebuild selectable PDF text; if a page is a scan, run local OCR and export editable text. Layout may change.',
   'ocr-pdf': 'Recognize scanned pages and add a hidden, searchable text layer.',
   'ocr-image': 'Read text from an image and edit or export the result.',
@@ -238,6 +238,19 @@ async function makeDocx(text) {
   const doc = new Document({ sections: [{ children: lines.map(line => new Paragraph({ children: [new TextRun(line || ' ')] })) }] });
   return Packer.toBlob(doc);
 }
+async function visualPdfFromInput(file) {
+  const extension = file.name.toLowerCase().split('.').pop();
+  if (extension === 'pdf') return file;
+  if (['png', 'jpg', 'jpeg', 'webp', 'tif', 'tiff', 'bmp'].includes(extension)) {
+    const pdf = await imageAsPdf(file);
+    return new File([pdf], outputName(file.name, 'pdf'), { type: 'application/pdf' });
+  }
+  if (['txt', 'md'].includes(extension)) {
+    const pdf = await makePdf(await file.text());
+    return new File([pdf], outputName(file.name, 'pdf'), { type: 'application/pdf' });
+  }
+  throw new Error('This document type needs the self-hosted conversion engine to preserve its original page layout and margins. Reconnect the server and try again.');
+}
 async function recognizeImage(image, worker, onProgress) {
   const { data } = await worker.recognize(image, {}, { text: true, blocks: true });
   onProgress(100);
@@ -402,8 +415,9 @@ export default function App() {
           // If the server is unreachable or times out, build the same artwork-preserving DOCX in-browser.
           // Do not hide HTTP/conversion errors such as unsupported files or server page limits.
           if (!canRunVisualLocally(serverError)) throw serverError;
-          console.warn('Visual DOCX server connection failed; creating it locally in this browser.', serverError);
-          const blob = await makePositionedPdfDocx(file, progressCb, { pdfDocument, getOcrWorker });
+          console.warn('Visual DOCX server connection failed; creating a supported input locally in this browser.', serverError);
+          const visualPdf = await visualPdfFromInput(file);
+          const blob = await makePositionedPdfDocx(visualPdf, progressCb, { pdfDocument, getOcrWorker });
           output = { blob, name: outputName(file.name, 'docx'), label: 'Created locally in this browser after the conversion server could not be reached' };
         }
       } else if (engineMode === 'server') {
@@ -435,8 +449,9 @@ export default function App() {
           break;
         }
         case 'pdf-visual-docx': {
-          const blob = await makePositionedPdfDocx(file, progressCb, { pdfDocument, getOcrWorker });
-          output = { blob, name: outputName(file.name, 'docx'), label: 'Visual Word copy created with positioned editable OCR text over the scanned artwork (review OCR)' };
+          const visualPdf = await visualPdfFromInput(file);
+          const blob = await makePositionedPdfDocx(visualPdf, progressCb, { pdfDocument, getOcrWorker });
+          output = { blob, name: outputName(file.name, 'docx'), label: 'Visual Word copy created with positioned editable OCR text over the page artwork (review OCR)' };
           break;
         }
         case 'pdf-text': {
@@ -515,9 +530,9 @@ export default function App() {
         <section className="workspace-grid">
           <div className="panel convert-panel">
             <div className="panel-heading"><div><span className={`heading-icon ${activeTool.tone}`}><activeTool.icon size={19}/></span><div><h2>{activeTool.label}</h2><p>{activeTool.id === 'word-pdf' && engineMode === 'server' ? 'Rendered by your self-hosted LibreOffice engine; fonts/layout can differ from Microsoft Office.' : activeTool.id === 'word-pdf' ? toolDescriptions[activeTool.id] : activeTool.id === 'pdf-text' && engineMode === 'server' ? 'Reconstruct PDF layout into DOCX with your self-hosted PDF converter.' : toolDescriptions[activeTool.id]}</p></div></div><button className="more-btn" title="More options" aria-label="More conversion options" aria-expanded={toolMenuOpen} onClick={() => setToolMenuOpen(open => !open)}><MoreHorizontal size={20}/></button>{toolMenuOpen && <div className="tool-options-menu" role="menu"><button role="menuitem" disabled={!file || busy} onClick={clearCurrent}>Clear selected file</button><button role="menuitem" onClick={() => { setServerPanel(true); setToolMenuOpen(false); }}>Engine settings</button><button role="menuitem" onClick={() => { document.getElementById('privacy-note')?.scrollIntoView({ behavior: 'smooth' }); setToolMenuOpen(false); }}>Help & privacy</button></div>}</div>
-            {activeTool.id === 'pdf-visual-docx' && engineMode !== 'server' && <div className="engine-mode-hint">This runs locally in your browser with the bundled English OCR model. Text recognition and font matching may need correction.</div>}
+            {activeTool.id === 'pdf-visual-docx' && engineMode !== 'server' && <div className="engine-mode-hint">PDFs, supported images, TXT, and MD can run locally with bundled English OCR. DOC/DOCX, spreadsheets, presentations, and other Office files need the self-hosted engine to render their original page setup. Text recognition may need correction.</div>}
             {!file ? <div className={`dropzone ${dragging ? 'drag-over' : ''}`} onDragOver={e => { e.preventDefault(); setDragging(true); }} onDragLeave={() => setDragging(false)} onDrop={onDrop} onClick={() => inputRef.current?.click()} role="button" tabIndex={0} onKeyDown={e => e.key === 'Enter' && inputRef.current?.click()}>
-              <input ref={inputRef} type="file" accept={activeTool.id === 'word-pdf' && engineMode === 'browser' ? '.docx' : activeTool.accepts} multiple={activeTool.id === 'image-pdf'} hidden onChange={e => { acceptFiles(e.target.files); e.target.value = ''; }}/><div className="upload-orbit"><Upload size={22}/><span className="orbit-plus">+</span></div><h3>Drop your file here</h3><p>or <button className="browse-link" onClick={e => { e.stopPropagation(); inputRef.current?.click(); }}>browse files</button> from your device</p><span className="file-limit">{activeTool.id === 'word-pdf' && engineMode === 'browser' ? 'DOCX only in browser mode' : activeTool.formats} <i>·</i> UP TO {engineMode === 'server' ? (serverCapabilities?.max_upload_mb || 10) : 80} MB{activeTool.id === 'image-pdf' ? ` · MAX ${engineMode === 'server' ? (serverCapabilities?.max_image_files || 5) : 5} SCANNED IMAGES` : ''}</span>
+              <input ref={inputRef} type="file" accept={activeTool.id === 'word-pdf' && engineMode === 'browser' ? '.docx' : activeTool.id === 'pdf-visual-docx' && engineMode === 'browser' ? '.pdf,.png,.jpg,.jpeg,.webp,.tif,.tiff,.bmp,.txt,.md' : activeTool.accepts} multiple={activeTool.id === 'image-pdf'} hidden onChange={e => { acceptFiles(e.target.files); e.target.value = ''; }}/><div className="upload-orbit"><Upload size={22}/><span className="orbit-plus">+</span></div><h3>Drop your file here</h3><p>or <button className="browse-link" onClick={e => { e.stopPropagation(); inputRef.current?.click(); }}>browse files</button> from your device</p><span className="file-limit">{activeTool.id === 'word-pdf' && engineMode === 'browser' ? 'DOCX only in browser mode' : activeTool.id === 'pdf-visual-docx' && engineMode === 'browser' ? 'PDF, images, TXT, MD · Office files need server' : activeTool.formats} <i>·</i> UP TO {engineMode === 'server' ? (serverCapabilities?.max_upload_mb || 10) : 80} MB{activeTool.id === 'image-pdf' ? ` · MAX ${engineMode === 'server' ? (serverCapabilities?.max_image_files || 5) : 5} SCANNED IMAGES` : ''}</span>
             </div> : <div className="file-card"><div className={`file-type ${file.type === 'application/pdf' ? 'type-pdf' : file.type.startsWith('image/') ? 'type-image' : 'type-doc'}`}>{file.type === 'application/pdf' ? <FileText size={20}/> : file.type.startsWith('image/') ? <Image size={20}/> : <FileText size={20}/>}</div><div className="file-details"><strong>{file.name}{batchFiles.length > 1 ? ` + ${batchFiles.length - 1} more` : ''}</strong><span>{prettySize(batchFiles.reduce((sum, item) => sum + item.size, 0) || file.size)}{batchFiles.length > 1 ? ` · ${batchFiles.length} images` : ''} <i>·</i> Ready to process</span></div><button className="remove-file" disabled={busy} onClick={clearCurrent} aria-label="Remove file"><X size={17}/></button></div>}
             {error && <div className="error-message"><X size={15}/>{error}</div>}
             {busy && <div className="progress-block"><div className="progress-meta"><span>{activeTool.id.startsWith('ocr') ? 'Recognizing page content…' : 'Working on your file…'}</span><span>{progress}%</span></div><div className="progress-track"><span style={{ width: `${progress}%` }}/></div><small>{engineMode === 'server' ? 'The file is being sent to your configured server over this connection.' : 'Keep this tab open while processing runs locally.'}</small></div>}

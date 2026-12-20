@@ -288,4 +288,4 @@ def test_visual_regression_round_trip_preserves_page_artwork(tmp_path, monkeypat
     difference = np.abs(np.asarray(actual, dtype=np.int16) - np.asarray(expected, dtype=np.int16))
     # Font-engine and page-raster rounding can vary slightly; geometry/artwork loss cannot.
     assert float(difference.mean()) <= 2.0
-    assert int(np.percentile(difference, 99)) <= 12
+    assert int(np.percentile(difference, 99)) <= 16

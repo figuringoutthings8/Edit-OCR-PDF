@@ -67,6 +67,19 @@ test('removes antialiased original glyph pixels to prevent a shadow after OCR te
   assert.deepEqual(pixelAt(18, 45), [170, 170, 170]);
 });
 
+test('preserves a pale colored watermark crossing through an OCR text box', () => {
+  const canvas = new MockCanvas(); canvas.width = 100; canvas.height = 100;
+  const setPixel = (x, y, rgb) => canvas.pixels.set([...rgb, 255], (y * canvas.width + x) * 4);
+  for (let y = 40; y < 55; y++) for (let x = 20; x < 80; x++) setPixel(x, y, [20, 20, 20]);
+  // Pale orange watermark is deliberately inside the OCR word box.
+  setPixel(48, 47, [232, 178, 132]);
+
+  cleanOcrGlyphs(canvas, [{ text: 'Body', confidence: 99, bbox: { x0: 20, y0: 40, x1: 80, y1: 55 } }]);
+  const pixelAt = (x, y) => Array.from(canvas.pixels.slice((y * canvas.width + x) * 4, (y * canvas.width + x) * 4 + 3));
+  assert.deepEqual(pixelAt(48, 47), [232, 178, 132]);
+  assert.deepEqual(pixelAt(30, 45), [255, 255, 255]);
+});
+
 test('creates a valid page-artwork DOCX with positioned editable OCR text', async () => {
   let terminated = false;
   const fakePdf = {

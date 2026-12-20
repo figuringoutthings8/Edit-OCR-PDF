@@ -1,4 +1,4 @@
-import React, { useCallback, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { flattenOcrWords } from './ocrWords.js';
 import { makePositionedPdfDocx } from './visualDocx.js';
 import {

@@ -13,6 +13,7 @@ WORKDIR /srv/paperflow
 COPY backend/requirements.txt ./requirements.txt
 RUN pip install --no-cache-dir -r requirements.txt
 COPY backend/app.py ./app.py
+COPY backend/faithful_docx.py ./faithful_docx.py
 RUN useradd --create-home --uid 10001 paperflow && chown -R paperflow:paperflow /srv/paperflow
 USER paperflow
 EXPOSE 8000

@@ -1,23 +1,38 @@
 services:
   - type: web
-    name: paperflow-api
+    name: paperflow
     runtime: docker
-    dockerfilePath: ./backend/Dockerfile
+    plan: free
+    dockerfilePath: ./backend/Dockerfile.render
     dockerContext: .
     healthCheckPath: /api/health
     autoDeploy: true
     envVars:
       - key: PORT
         value: "8000"
-      - key: PAPERFLOW_API_KEY
-        sync: false
+      - key: PAPERFLOW_SERVE_FRONTEND
+        value: "true"
       - key: MAX_UPLOAD_MB
-        value: "80"
+        value: "10"
       - key: JOB_TIMEOUT_SECONDS
         value: "180"
       - key: MAX_CONCURRENT_JOBS
-        value: "2"
+        value: "1"
+      - key: MAX_PDF_PAGES
+        value: "5"
+      - key: MAX_VISUAL_DOCX_PAGES
+        value: "5"
+      - key: MAX_IMAGE_PIXELS
+        value: "12000000"
+      - key: MAX_IMAGE_FILES
+        value: "5"
+      - key: MAX_OFFICE_UNPACKED_MB
+        value: "30"
+      - key: MAX_DPI
+        value: "300"
+      - key: VISUAL_DOCX_DPI
+        value: "300"
+      - key: SCAN_DEFAULT_DPI
+        value: "300"
       - key: OCR_LANGUAGES
         value: eng+spa+fra+deu
-      - key: CORS_ORIGINS
-        sync: false

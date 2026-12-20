@@ -1,4 +1,6 @@
 import React, { useCallback, useRef, useState } from 'react';
+import { flattenOcrWords } from './ocrWords.js';
+import { makePositionedPdfDocx } from './visualDocx.js';
 import {
   ArrowDownToLine, ArrowLeftRight, ArrowRight, BadgeCheck, BookOpenText, Check,
   ChevronDown, CircleHelp, Clock3, CloudOff, FileImage, FileInput, FileOutput,
@@ -17,49 +19,157 @@ const getPdfJs = async () => {
 
 const TOOL_GROUPS = [
   { title: 'Convert to PDF', tools: [
-    { id: 'image-pdf', label: 'Image to PDF', icon: Image, accepts: 'image/*', formats: 'JPG, PNG, WEBP', tone: 'violet' },
+    { id: 'image-pdf', label: 'Image to PDF', icon: Image, accepts: '.jpg,.jpeg,.png,.webp,.tif,.tiff,.bmp', formats: 'JPG, PNG, WEBP, TIFF, BMP', tone: 'violet' },
     { id: 'word-pdf', label: 'Word to PDF', icon: FileText, accepts: '.docx,.doc', formats: 'DOCX', tone: 'blue' },
     { id: 'text-pdf', label: 'Text to PDF', icon: FileInput, accepts: '.txt,.md', formats: 'TXT, MD', tone: 'green' },
   ]},
   { title: 'Convert from PDF', tools: [
     { id: 'pdf-image', label: 'PDF to JPG', icon: FileImage, accepts: '.pdf', formats: 'PDF', tone: 'orange' },
     { id: 'pdf-png', label: 'PDF to PNG · 200 DPI', icon: FileImage, accepts: '.pdf', formats: 'PDF', tone: 'violet' },
-    { id: 'pdf-visual-docx', label: 'PDF to visual Word', icon: BookOpenText, accepts: '.pdf', formats: 'PDF', tone: 'pink' },
-    { id: 'pdf-text', label: 'PDF to Word', icon: BookOpenText, accepts: '.pdf', formats: 'PDF', tone: 'blue' },
+    { id: 'pdf-visual-docx', label: 'PDF to Word (visual)', icon: BookOpenText, accepts: '.pdf', formats: 'PDF', tone: 'pink' },
+    { id: 'pdf-text', label: 'PDF to Word (editable)', icon: BookOpenText, accepts: '.pdf', formats: 'PDF', tone: 'blue' },
   ]},
   { title: 'OCR & edit', tools: [
     { id: 'ocr-pdf', label: 'Make PDF searchable', icon: ScanText, accepts: '.pdf', formats: 'Scanned PDF', tone: 'violet', featured: true },
-    { id: 'ocr-image', label: 'Image to editable text', icon: FileSearch, accepts: 'image/*', formats: 'JPG, PNG, WEBP', tone: 'pink' },
+    { id: 'ocr-image', label: 'Image to editable text', icon: FileSearch, accepts: '.jpg,.jpeg,.png,.webp,.tif,.tiff,.bmp', formats: 'JPG, PNG, WEBP, TIFF, BMP', tone: 'pink' },
   ]},
 ];
 const ALL_TOOLS = TOOL_GROUPS.flatMap(g => g.tools);
 const toolDescriptions = {
-  'image-pdf': 'Combine an image into a crisp, shareable PDF.',
+  'image-pdf': 'Place your scan on a PDF page without resampling supported source images.',
   'word-pdf': 'Extract DOCX text into a clean PDF. Original page styling is not retained.',
   'text-pdf': 'Turn plain text or Markdown into a PDF.',
   'pdf-image': 'Export every PDF page as a high-resolution JPG.',
   'pdf-png': 'Lossless PNG page renders at 200 DPI; unlike JPG, PNG adds no compression artifacts.',
-  'pdf-visual-docx': 'Preserve every rendered page as an image and append a separate editable OCR transcript. Requires your self-hosted engine.',
-  'pdf-text': 'Extract PDF text into an editable Word document.',
+  'pdf-visual-docx': 'Render each PDF page locally and overlay positioned OCR text boxes for in-place editing. The English OCR model runs in your browser; proofread the result.',
+  'pdf-text': 'Rebuild selectable PDF text; if a page is a scan, run local OCR and export editable text. Layout may change.',
   'ocr-pdf': 'Recognize scanned pages and add a hidden, searchable text layer.',
   'ocr-image': 'Read text from an image and edit or export the result.',
 };
 const iconClass = tone => `tool-icon ${tone}`;
 const prettySize = bytes => bytes < 1024 * 1024 ? `${Math.max(1, Math.round(bytes / 1024))} KB` : `${(bytes / 1024 / 1024).toFixed(1)} MB`;
-const downloadBlob = (blob, name) => { const url = URL.createObjectURL(blob); const a = document.createElement('a'); a.href = url; a.download = name; a.click(); setTimeout(() => URL.revokeObjectURL(url), 1000); };
+const storageRead = (store, key, fallback = '') => { try { return window[store]?.getItem(key) || fallback; } catch { return fallback; } };
+const storageWrite = (store, key, value) => { try { window[store]?.setItem(key, value); return true; } catch { return false; } };
+const storageRemove = (store, key) => { try { window[store]?.removeItem(key); } catch { /* Storage may be disabled. */ } };
+const downloadBlob = (blob, name) => {
+  const url = URL.createObjectURL(blob); const a = document.createElement('a');
+  a.href = url; a.download = name || 'download'; a.style.display = 'none';
+  document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(url), 30_000);
+};
 const outputName = (name, ext) => `${name.replace(/\.[^.]+$/, '')}.${ext}`;
+async function fetchWithTimeout(url, options = {}, timeoutMs = 240_000) {
+  const controller = new AbortController(); const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try { return await fetch(url, { ...options, signal: controller.signal }); }
+  catch (error) {
+    if (error?.name === 'AbortError') throw new Error(`The server did not respond within ${Math.round(timeoutMs / 1000)} seconds.`);
+    if (error instanceof TypeError) throw new Error('Could not reach the conversion server. Check its URL, connection, and CORS settings.');
+    throw error;
+  } finally { clearTimeout(timer); }
+}
 const pdfDocument = async file => (await getPdfJs()).getDocument({ data: await file.arrayBuffer() }).promise;
 const canvasToBlob = canvas => new Promise((resolve, reject) => canvas.toBlob(blob => blob ? resolve(blob) : reject(new Error('Could not create image.')), 'image/jpeg', .94));
 const sanitizePdfText = text => text.replace(/[^\x20-\xFF\n\t]/g, '?');
+const pageImageName = (name, page, extension) => `${name.replace(/\.[^.]+$/, '')}-page-${String(page).padStart(2, '0')}.${extension}`;
 
-async function extractPdfText(file, onProgress) {
-  const pdf = await pdfDocument(file); let text = '';
-  for (let i = 1; i <= pdf.numPages; i++) {
-    const page = await pdf.getPage(i); const content = await page.getTextContent();
-    text += `Page ${i}\n${content.items.map(item => item.str).join(' ')}\n\n`;
-    onProgress(Math.round(i / pdf.numPages * 100));
+async function imageDpi(file) {
+  const bytes = new Uint8Array(await file.slice(0, Math.min(file.size, 4 * 1024 * 1024)).arrayBuffer());
+  const fallback = [300, 300];
+  const valid = (x, y) => Number.isFinite(x) && Number.isFinite(y) && x >= 10 && x <= 2400 && y >= 10 && y <= 2400;
+  const u16 = (view, offset, little) => view.getUint16(offset, little);
+  const u32 = (view, offset, little) => view.getUint32(offset, little);
+  const parseTiff = (start, end) => {
+    if (start + 8 > end || start + 8 > bytes.length) return null;
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    const little = bytes[start] === 0x49 && bytes[start + 1] === 0x49;
+    if ((!little && !(bytes[start] === 0x4d && bytes[start + 1] === 0x4d)) || u16(view, start + 2, little) !== 42) return null;
+    const ifd = start + u32(view, start + 4, little);
+    if (ifd + 2 > end || ifd + 2 > bytes.length) return null;
+    const count = Math.min(u16(view, ifd, little), 256); let x = null; let y = null; let unit = 2;
+    const rational = entry => {
+      if (u16(view, entry + 2, little) !== 5 || u32(view, entry + 4, little) !== 1) return null;
+      const offset = start + u32(view, entry + 8, little);
+      if (offset + 8 > end || offset + 8 > bytes.length) return null;
+      const numerator = u32(view, offset, little); const denominator = u32(view, offset + 4, little);
+      return denominator ? numerator / denominator : null;
+    };
+    for (let i = 0; i < count; i++) {
+      const entry = ifd + 2 + i * 12; if (entry + 12 > end || entry + 12 > bytes.length) break;
+      const tag = u16(view, entry, little);
+      if (tag === 282) x = rational(entry);
+      else if (tag === 283) y = rational(entry);
+      else if (tag === 296) unit = u16(view, entry + 8, little);
+    }
+    const factor = unit === 3 ? 2.54 : unit === 2 ? 1 : 0;
+    if (!factor || !valid(x * factor, y * factor)) return null;
+    return [x * factor, y * factor];
+  };
+
+  // PNG pHYs stores pixels per meter; convert to dots per inch.
+  if (bytes[0] === 0x89 && bytes[1] === 0x50) {
+    for (let offset = 8; offset + 20 <= bytes.length;) {
+      const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+      const size = u32(view, offset, false); const type = String.fromCharCode(...bytes.slice(offset + 4, offset + 8));
+      if (type === 'pHYs' && size >= 9 && bytes[offset + 16] === 1) {
+        const dpi = [u32(view, offset + 8, false) * 0.0254, u32(view, offset + 12, false) * 0.0254];
+        return valid(...dpi) ? dpi : fallback;
+      }
+      if (type === 'IEND' || size > bytes.length - offset - 12) break;
+      offset += size + 12;
+    }
   }
-  return text.trim();
+  // TIFF resolution tags (and JPEG EXIF) use the same IFD structure.
+  if ((bytes[0] === 0x49 && bytes[1] === 0x49) || (bytes[0] === 0x4d && bytes[1] === 0x4d)) {
+    return parseTiff(0, bytes.length) || fallback;
+  }
+  // JPEG JFIF density, then EXIF density if JFIF doesn't provide it.
+  if (bytes[0] === 0xff && bytes[1] === 0xd8) {
+    let offset = 2;
+    while (offset + 4 < bytes.length && bytes[offset] === 0xff) {
+      const marker = bytes[offset + 1]; const length = (bytes[offset + 2] << 8) | bytes[offset + 3];
+      if (length < 2 || offset + 2 + length > bytes.length) break;
+      const data = offset + 4;
+      if (marker === 0xe0 && String.fromCharCode(...bytes.slice(data, data + 5)) === 'JFIF\0') {
+        const unit = bytes[data + 7]; const factor = unit === 2 ? 2.54 : unit === 1 ? 1 : 0;
+        const dpi = [((bytes[data + 8] << 8) | bytes[data + 9]) * factor, ((bytes[data + 10] << 8) | bytes[data + 11]) * factor];
+        if (factor && valid(...dpi)) return dpi;
+      }
+      if (marker === 0xe1 && String.fromCharCode(...bytes.slice(data, data + 6)) === 'Exif\0\0') {
+        const dpi = parseTiff(data + 6, offset + 2 + length);
+        if (dpi) return dpi;
+      }
+      if (marker === 0xda || marker === 0xd9) break;
+      offset += length + 2;
+    }
+  }
+  return fallback;
+}
+
+async function extractPdfText(file, onProgress, { ocrScannedPages = false } = {}) {
+  const pdf = await pdfDocument(file); let text = ''; let worker = null; let usedOcr = false; let activePage = 1;
+  try {
+    for (let i = 1; i <= pdf.numPages; i++) {
+      activePage = i;
+      const page = await pdf.getPage(i); const content = await page.getTextContent();
+      let pageText = content.items.map(item => item.str).join(' ').trim();
+      if (ocrScannedPages && pageText.replace(/\s/g, '').length < 80) {
+        worker ||= await getOcrWorker(message => {
+          if (message.status === 'recognizing text') onProgress(Math.round(((activePage - 1) + message.progress) / pdf.numPages * 100));
+        });
+        const viewport = page.getViewport({ scale: 1.8 });
+        const canvas = document.createElement('canvas'); canvas.width = Math.ceil(viewport.width); canvas.height = Math.ceil(viewport.height);
+        await page.render({ canvasContext: canvas.getContext('2d'), viewport }).promise;
+        const { data } = await worker.recognize(canvas, {}, { text: true });
+        const recognized = data.text?.trim() || '';
+        if (recognized.replace(/\s/g, '').length > pageText.replace(/\s/g, '').length * 1.2) {
+          pageText = recognized; usedOcr = true;
+        }
+      }
+      text += `Page ${i}\n${pageText}\n\n`;
+      onProgress(Math.round(i / pdf.numPages * 100));
+    }
+  } finally { if (worker) await worker.terminate(); }
+  const result = text.trim();
+  return ocrScannedPages ? { text: result, usedOcr } : result;
 }
 async function renderPdfJpg(file, onProgress) {
   const pdf = await pdfDocument(file); const outputs = [];
@@ -67,7 +177,7 @@ async function renderPdfJpg(file, onProgress) {
     const page = await pdf.getPage(i); const viewport = page.getViewport({ scale: 1.8 });
     const canvas = document.createElement('canvas'); canvas.width = viewport.width; canvas.height = viewport.height;
     await page.render({ canvasContext: canvas.getContext('2d'), viewport }).promise;
-    outputs.push({ blob: await canvasToBlob(canvas), name: outputName(file.name, `page-${String(i).padStart(2, '0')}.jpg`) });
+    outputs.push({ blob: await canvasToBlob(canvas), name: pageImageName(file.name, i, 'jpg') });
     onProgress(Math.round(i / pdf.numPages * 100));
   }
   return outputs;
@@ -79,27 +189,33 @@ async function renderPdfPng(file, onProgress) {
     const canvas = document.createElement('canvas'); canvas.width = Math.ceil(viewport.width); canvas.height = Math.ceil(viewport.height);
     await page.render({ canvasContext: canvas.getContext('2d'), viewport }).promise;
     const blob = await new Promise((resolve, reject) => canvas.toBlob(value => value ? resolve(value) : reject(new Error('Could not create PNG.')), 'image/png'));
-    outputs.push({ blob, name: outputName(file.name, `page-${String(i).padStart(2, '0')}.png`) });
+    outputs.push({ blob, name: pageImageName(file.name, i, 'png') });
     onProgress(Math.round(i / pdf.numPages * 100));
   }
   return outputs;
 }
-async function imageAsPdf(file) {
+async function imageAsPdf(inputFiles) {
+  const files = Array.isArray(inputFiles) ? inputFiles : [inputFiles];
   const { PDFDocument } = await import('pdf-lib');
   const doc = await PDFDocument.create();
-  let bytes = await file.arrayBuffer();
-  let image;
-  if (file.type === 'image/png') image = await doc.embedPng(bytes);
-  else if (file.type === 'image/jpeg') image = await doc.embedJpg(bytes);
-  else {
-    const bitmap = await createImageBitmap(file);
-    const canvas = document.createElement('canvas'); canvas.width = bitmap.width; canvas.height = bitmap.height;
-    canvas.getContext('2d').drawImage(bitmap, 0, 0); bitmap.close();
-    bytes = await new Promise((resolve, reject) => canvas.toBlob(blob => blob ? blob.arrayBuffer().then(resolve) : reject(new Error('Could not decode this image.')), 'image/png'));
-    image = await doc.embedPng(bytes);
+  for (const file of files) {
+    let bytes = await file.arrayBuffer();
+    let image;
+    if (file.type === 'image/png') image = await doc.embedPng(bytes);
+    else if (file.type === 'image/jpeg') image = await doc.embedJpg(bytes);
+    else {
+      const bitmap = await createImageBitmap(file);
+      const canvas = document.createElement('canvas'); canvas.width = bitmap.width; canvas.height = bitmap.height;
+      canvas.getContext('2d').drawImage(bitmap, 0, 0); bitmap.close();
+      bytes = await new Promise((resolve, reject) => canvas.toBlob(blob => blob ? blob.arrayBuffer().then(resolve) : reject(new Error(`Could not decode ${file.name}.`)), 'image/png'));
+      image = await doc.embedPng(bytes);
+    }
+    const [dpiX, dpiY] = await imageDpi(file);
+    const pageWidth = image.width * 72 / dpiX;
+    const pageHeight = image.height * 72 / dpiY;
+    const page = doc.addPage([pageWidth, pageHeight]);
+    page.drawImage(image, { x: 0, y: 0, width: pageWidth, height: pageHeight });
   }
-  const page = doc.addPage([image.width, image.height]);
-  page.drawImage(image, { x: 0, y: 0, width: image.width, height: image.height });
   return new Blob([await doc.save()], { type: 'application/pdf' });
 }
 async function makePdf(text) {
@@ -130,21 +246,41 @@ async function getOcrWorker(logger) {
     logger,
   });
 }
-async function convertOnSelfHostedServer({ file, tool, baseUrl, apiKey, onProgress, setOcrText }) {
+async function convertOnSelfHostedServer({ file, files = [file], tool, baseUrl, apiKey, onProgress, setOcrText }) {
   const targetByTool = {
     'image-pdf': 'pdf', 'word-pdf': 'pdf', 'text-pdf': 'pdf', 'pdf-image': 'jpg',
     'pdf-png': 'png', 'pdf-visual-docx': 'visual-docx', 'pdf-text': 'docx', 'ocr-pdf': 'searchable-pdf', 'ocr-image': 'txt',
   };
   const target = targetByTool[tool.id];
-  if (!target) throw new Error('This tool is not supported by the self-hosted conversion engine.');
-  const form = new FormData(); form.append('file', file); form.append('target', target);
-  if (target === 'png' || target === 'jpg') form.append('dpi', '200');
-  if (target === 'visual-docx') form.append('dpi', '300');
-  if (target === 'searchable-pdf' || target === 'visual-docx' || (target === 'txt' && tool.id === 'ocr-image')) form.append('language', 'eng');
+  if (!target) throw new Error('This conversion is not supported by the self-hosted engine.');
+  const apiBase = baseUrl.trim().replace(/\/+$/, '');
+  if (!apiBase) throw new Error('Enter your self-hosted server URL in Engine settings first.');
+  const capsResponse = await fetchWithTimeout(`${apiBase}/api/capabilities`, {}, 15_000);
+  if (!capsResponse.ok) throw new Error(`Could not read server capabilities (HTTP ${capsResponse.status}).`);
+  let serverLimits;
+  try { serverLimits = await capsResponse.json(); }
+  catch { throw new Error('The server returned invalid capabilities data. Check the server URL.'); }
+  const inputFiles = tool.id === 'image-pdf' ? files.filter(Boolean) : [file];
+  const maxUploadMb = Number(serverLimits.max_upload_mb) || 10;
+  const totalBytes = inputFiles.reduce((sum, item) => sum + item.size, 0);
+  if (totalBytes > maxUploadMb * 1024 * 1024) throw new Error(`Combined files exceed this server's ${maxUploadMb} MB upload limit.`);
+  const maxImageFiles = Number(serverLimits.max_image_files) || 5;
+  if (tool.id === 'image-pdf' && inputFiles.length > maxImageFiles) throw new Error(`Select no more than ${maxImageFiles} scanned images per PDF.`);
+  const maxDpi = Number(serverLimits.max_dpi) || 200;
+  const form = new FormData();
+  if (tool.id === 'image-pdf') inputFiles.forEach(item => form.append('files', item));
+  else form.append('file', file);
+  form.append('target', target);
+  if (target === 'png' || target === 'jpg') form.append('dpi', String(Math.min(200, maxDpi)));
+  if (target === 'visual-docx') form.append('dpi', String(Math.min(Number(serverLimits.visual_docx_dpi) || 200, maxDpi)));
+  if (target === 'searchable-pdf' || target === 'visual-docx' || (target === 'docx' && tool.id === 'pdf-text') || (target === 'txt' && tool.id === 'ocr-image')) {
+    const languages = Array.isArray(serverLimits.ocr_languages) ? serverLimits.ocr_languages : [];
+    form.append('language', languages.includes('eng') ? 'eng' : (languages[0] || 'eng'));
+  }
   onProgress(10);
-  const response = await fetch(`${baseUrl.replace(/\/+$/, '')}/api/convert`, {
+  const response = await fetchWithTimeout(`${apiBase}/api/convert`, {
     method: 'POST', headers: apiKey ? { 'X-API-Key': apiKey } : {}, body: form,
-  });
+  }, 240_000);
   if (!response.ok) {
     let detail = `Self-hosted converter returned ${response.status}.`;
     try { detail = (await response.json()).detail || detail; } catch { /* retain status */ }
@@ -167,7 +303,7 @@ async function convertOnSelfHostedServer({ file, tool, baseUrl, apiKey, onProgre
   }
   onProgress(100);
   const label = tool.id === 'pdf-visual-docx'
-    ? 'Visual Word copy created: original page artwork plus a separate editable OCR transcript'
+    ? 'Visual Word copy created with positioned editable OCR text over the scanned artwork'
     : `Converted by your self-hosted engine${blob.type === 'application/zip' ? ' (all pages)' : ''}`;
   return { blob, name, label };
 }
@@ -175,60 +311,97 @@ async function convertOnSelfHostedServer({ file, tool, baseUrl, apiKey, onProgre
 export default function App() {
   const [activeTool, setActiveTool] = useState(ALL_TOOLS.find(tool => tool.id === 'ocr-pdf'));
   const [file, setFile] = useState(null);
+  const [batchFiles, setBatchFiles] = useState([]);
   const [dragging, setDragging] = useState(false);
   const [busy, setBusy] = useState(false);
   const [progress, setProgress] = useState(0);
   const [result, setResult] = useState(null);
   const [error, setError] = useState('');
   const [ocrText, setOcrText] = useState('');
-  const [history, setHistory] = useState(() => { try { return JSON.parse(localStorage.getItem('paperflow-history') || '[]'); } catch { return []; } });
-  const [engineMode, setEngineMode] = useState(() => localStorage.getItem('paperflow-engine-mode') || 'browser');
-  const [serverUrl, setServerUrl] = useState(() => localStorage.getItem('paperflow-server-url') || '');
-  const [apiKey, setApiKey] = useState(() => sessionStorage.getItem('paperflow-api-key') || '');
+  const [history, setHistory] = useState(() => { try { const value = JSON.parse(storageRead('localStorage', 'paperflow-history', '[]')); return Array.isArray(value) ? value : []; } catch { return []; } });
+  const selfHostedBuild = import.meta.env.VITE_SELF_HOSTED_MODE === 'true';
+  const [engineMode, setEngineMode] = useState(() => storageRead('localStorage', 'paperflow-engine-mode', selfHostedBuild ? 'server' : 'browser'));
+  const [serverUrl, setServerUrl] = useState(() => storageRead('localStorage', 'paperflow-server-url', selfHostedBuild ? window.location.origin : ''));
+  const [apiKey, setApiKey] = useState(() => storageRead('sessionStorage', 'paperflow-api-key', ''));
   const [serverPanel, setServerPanel] = useState(false);
+  const [toolMenuOpen, setToolMenuOpen] = useState(false);
+  const [serverMessage, setServerMessage] = useState('');
   const [serverStatus, setServerStatus] = useState('unknown');
+  const [serverCapabilities, setServerCapabilities] = useState(null);
   const inputRef = useRef(null);
-  const selectTool = tool => { setActiveTool(tool); setFile(null); setResult(null); setError(''); setOcrText(''); setProgress(0); };
-  const acceptFile = next => {
-    if (!next) return;
-    setError(''); setResult(null); setOcrText(''); setFile(next);
-    if (next.size > 80 * 1024 * 1024) { setError('That file is over 80 MB. Try a smaller file to keep browser processing responsive.'); setFile(null); }
+  const selectTool = tool => { if (busy) return; setActiveTool(tool); setFile(null); setBatchFiles([]); setResult(null); setError(''); setOcrText(''); setProgress(0); setToolMenuOpen(false); };
+  const acceptFiles = incoming => {
+    const chosen = Array.from(incoming || []).filter(Boolean);
+    if (!chosen.length) return;
+    const selected = activeTool.id === 'image-pdf' ? chosen : chosen.slice(0, 1);
+    const limitMb = engineMode === 'server' ? (serverCapabilities?.max_upload_mb || 10) : 80;
+    const maxImageFiles = engineMode === 'server' ? (serverCapabilities?.max_image_files || 5) : 5;
+    if (selected.length > maxImageFiles) { setError(`Select no more than ${maxImageFiles} scanned images per PDF.`); setFile(null); setBatchFiles([]); return; }
+    if (selected.reduce((sum, item) => sum + item.size, 0) > limitMb * 1024 * 1024) { setError(`Selected files exceed this engine's combined ${limitMb} MB upload limit.`); setFile(null); setBatchFiles([]); return; }
+    setError(''); setResult(null); setOcrText(''); setFile(selected[0]); setBatchFiles(selected);
   };
-  const onDrop = e => { e.preventDefault(); setDragging(false); acceptFile(e.dataTransfer.files?.[0]); };
+  const onDrop = e => { e.preventDefault(); setDragging(false); acceptFiles(e.dataTransfer.files); };
   const remember = (name, action) => {
-    const next = [{ id: Date.now(), name, action, at: new Date().toLocaleString(), size: file?.size || 0 }, ...history].slice(0, 5);
-    setHistory(next); localStorage.setItem('paperflow-history', JSON.stringify(next));
+    const next = [{ id: Date.now(), name, action, at: new Date().toLocaleString(), size: batchFiles.reduce((sum, item) => sum + item.size, 0) || file?.size || 0 }, ...history].slice(0, 5);
+    setHistory(next);
+    storageWrite('localStorage', 'paperflow-history', JSON.stringify(next));
   };
+  const clearCurrent = () => { setFile(null); setBatchFiles([]); setResult(null); setError(''); setOcrText(''); setProgress(0); setToolMenuOpen(false); };
   const engineBase = serverUrl.trim().replace(/\/+$/, '');
   const saveEngineSettings = mode => {
-    localStorage.setItem('paperflow-engine-mode', mode);
-    localStorage.setItem('paperflow-server-url', serverUrl.trim());
-    sessionStorage.setItem('paperflow-api-key', apiKey);
-    setEngineMode(mode);
-    setServerPanel(false);
+    if (mode === 'server' && !selfHostedBuild) {
+      try {
+        const parsed = new URL(engineBase);
+        if (!['http:', 'https:'].includes(parsed.protocol)) throw new Error();
+      } catch { setServerMessage('Enter a valid self-hosted server URL (http:// or https://).'); return; }
+    }
+    storageWrite('localStorage', 'paperflow-engine-mode', mode);
+    storageWrite('localStorage', 'paperflow-server-url', serverUrl.trim());
+    storageWrite('sessionStorage', 'paperflow-api-key', apiKey);
+    setEngineMode(mode); setServerMessage(''); setServerPanel(false);
   };
   const testEngine = async () => {
-    setServerStatus('checking');
+    if (!engineBase) { setServerStatus('offline'); setServerMessage('Enter your self-hosted server URL first.'); return; }
+    setServerStatus('checking'); setServerMessage('');
     try {
-      const response = await fetch(`${engineBase}/api/health`);
-      if (!response.ok) throw new Error(`HTTP ${response.status}`);
-      const data = await response.json();
-      setServerStatus(data.ok ? 'online' : 'degraded');
-    } catch { setServerStatus('offline'); }
+      const controller = new AbortController(); const timer = setTimeout(() => controller.abort(), 12_000);
+      let healthResponse; let capabilitiesResponse;
+      try {
+        [healthResponse, capabilitiesResponse] = await Promise.all([
+          fetch(`${engineBase}/api/health`, { signal: controller.signal }),
+          fetch(`${engineBase}/api/capabilities`, { signal: controller.signal }),
+        ]);
+      } finally { clearTimeout(timer); }
+      if (!healthResponse.ok || !capabilitiesResponse.ok) throw new Error(`Server returned HTTP ${healthResponse.status}/${capabilitiesResponse.status}.`);
+      const [health, capabilities] = await Promise.all([healthResponse.json(), capabilitiesResponse.json()]);
+      setServerCapabilities(capabilities);
+      setServerStatus(health.ok ? 'online' : 'degraded');
+      if (!health.ok) setServerMessage(`Server is reachable, but required engines are missing: ${Object.entries(health.engines || {}).filter(([, ok]) => !ok).map(([name]) => name).join(', ') || 'check server health'}${health.ocr_languages?.length ? '' : '; no OCR languages are installed'}.`);
+    } catch (error) {
+      setServerStatus('offline');
+      setServerMessage(error?.name === 'AbortError' ? 'Connection timed out after 12 seconds.' : error instanceof TypeError ? 'Could not reach the server. Verify the URL, that the server is online, and its CORS settings.' : error?.message || 'Could not reach the server. Check its URL and CORS settings.');
+    }
   };
   const run = useCallback(async () => {
     if (!file || busy) return;
     setBusy(true); setError(''); setResult(null); setProgress(0);
     const progressCb = n => setProgress(Math.max(0, Math.min(100, n)));
     try {
-      if (engineMode === 'browser' && activeTool.id === 'pdf-visual-docx') throw new Error('Visual Word export requires the self-hosted engine. Open Engine → configure your server → Use my server.');
       let output;
-      if (engineMode === 'server') {
-        output = await convertOnSelfHostedServer({ file, tool: activeTool, baseUrl: engineBase, apiKey, onProgress: progressCb, setOcrText });
+      if (engineMode === 'server' && activeTool.id === 'pdf-visual-docx' && !selfHostedBuild) {
+        try {
+          output = await convertOnSelfHostedServer({ file, files: batchFiles, tool: activeTool, baseUrl: engineBase, apiKey, onProgress: progressCb, setOcrText });
+        } catch (serverError) {
+          console.warn('Self-hosted visual DOCX failed; using bundled local OCR for this preview.', serverError);
+          const blob = await makePositionedPdfDocx(file, progressCb, { pdfDocument, getOcrWorker });
+          output = { blob, name: outputName(file.name, 'docx'), label: 'Created locally in this browser after the configured server failed' };
+        }
+      } else if (engineMode === 'server') {
+        output = await convertOnSelfHostedServer({ file, files: batchFiles, tool: activeTool, baseUrl: engineBase, apiKey, onProgress: progressCb, setOcrText });
       } else {
       switch (activeTool.id) {
         case 'image-pdf': {
-          output = { blob: await imageAsPdf(file), name: outputName(file.name, 'pdf'), label: 'PDF created' }; break;
+          output = { blob: await imageAsPdf(batchFiles), name: outputName(file.name, 'pdf'), label: batchFiles.length > 1 ? `PDF created from ${batchFiles.length} scanned images` : 'PDF created' }; break;
         }
         case 'word-pdf': {
           if (!file.name.toLowerCase().endsWith('.docx')) throw new Error('Please choose a .docx file. Legacy .doc files are not supported in browser mode.');
@@ -251,9 +424,17 @@ export default function App() {
           else output = { items, label: `${items.length} lossless PNG pages ready (200 DPI)` };
           break;
         }
+        case 'pdf-visual-docx': {
+          const blob = await makePositionedPdfDocx(file, progressCb, { pdfDocument, getOcrWorker });
+          output = { blob, name: outputName(file.name, 'docx'), label: 'Visual Word copy created with positioned editable OCR text over the scanned artwork (review OCR)' };
+          break;
+        }
         case 'pdf-text': {
-          const text = await extractPdfText(file, progressCb);
-          output = { blob: await makeDocx(text), name: outputName(file.name, 'docx'), label: 'Editable Word file created' }; break;
+          const extracted = await extractPdfText(file, progressCb, { ocrScannedPages: true });
+          const text = extracted.text || '';
+          const actualText = text.split('\n').filter(line => !/^Page \d+$/.test(line.trim())).join('').trim();
+          if (!actualText) throw new Error('No text could be extracted from this PDF. Try a clearer scan or use a searchable PDF first.');
+          output = { blob: await makeDocx(text), name: outputName(file.name, 'docx'), label: extracted.usedOcr ? 'Editable Word text created with local OCR; layout may differ from the scan' : 'Editable Word file created' }; break;
         }
         case 'ocr-image': {
           const worker = await getOcrWorker(m => { if (m.status === 'recognizing text') progressCb(Math.round(m.progress * 100)); });
@@ -273,7 +454,7 @@ export default function App() {
               await original.render({ canvasContext: canvas.getContext('2d'), viewport: view }).promise;
               const { data } = await worker.recognize(canvas, {}, { text: true, blocks: true }); allText += `Page ${i}\n${data.text || ''}\n\n`;
               const target = edited.getPage(i - 1); const { width, height } = target.getSize();
-              for (const word of data.words || []) {
+              for (const word of flattenOcrWords(data)) {
                 if (!word.text?.trim()) continue;
                 const bounds = word.bbox; const x = bounds.x0 / canvas.width * width;
                 const y = height - bounds.y1 / canvas.height * height;
@@ -290,42 +471,44 @@ export default function App() {
         default: throw new Error('This conversion is not available.');
       }
       }
-      setProgress(100); setResult(output); remember(file.name, activeTool.label);
+      setProgress(100); setResult(output); remember(batchFiles.length > 1 ? `${file.name} + ${batchFiles.length - 1} more` : file.name, activeTool.label);
     } catch (err) {
       console.error(err); setError(err?.message || 'Something went wrong while processing this file.');
     } finally { setBusy(false); }
-  }, [file, busy, activeTool, history, engineMode, engineBase, apiKey]);
+  }, [file, batchFiles, busy, activeTool, history, engineMode, engineBase, apiKey]);
   const exportText = async type => {
-    const text = ocrText || result?.text || '';
-    if (type === 'txt') downloadBlob(new Blob([text], { type: 'text/plain;charset=utf-8' }), outputName(file?.name || 'recognized', 'txt'));
-    else if (type === 'docx') downloadBlob(await makeDocx(text), outputName(file?.name || 'recognized', 'docx'));
-    else downloadBlob(await makePdf(text), outputName(file?.name || 'recognized', 'pdf'));
+    const text = ocrText;
+    try {
+      if (type === 'txt') downloadBlob(new Blob([text], { type: 'text/plain;charset=utf-8' }), outputName(file?.name || 'recognized', 'txt'));
+      else if (type === 'docx') downloadBlob(await makeDocx(text), outputName(file?.name || 'recognized', 'docx'));
+      else downloadBlob(await makePdf(text), outputName(file?.name || 'recognized', 'pdf'));
+    } catch (err) { setError(`Could not export the edited text: ${err?.message || 'unknown error'}`); }
   };
-  const canRun = file && !busy && (activeTool.id !== 'pdf-visual-docx' || engineMode === 'server');
+  const canRun = file && !busy;
 
   return <div className="app-shell">
     <aside className="sidebar">
       <a className="brand" href="#top" aria-label="Paperflow home"><span className="brand-mark"><Files size={19} strokeWidth={2.4}/></span><span>paperflow<span className="brand-period">.</span></span></a>
       <div className="sidebar-scroll">
         <div className="side-label">WORKSPACE</div>
-        <button className="nav-item selected"><Zap size={17}/><span>All tools</span><span className="nav-count">{ALL_TOOLS.length}</span></button>
+        <button className="nav-item selected" onClick={() => document.getElementById('tools')?.scrollIntoView({ behavior: 'smooth' })}><Zap size={17}/><span>All tools</span><span className="nav-count">{ALL_TOOLS.length}</span></button>
         <button className="nav-item" onClick={() => document.getElementById('recent')?.scrollIntoView({ behavior: 'smooth' })}><Clock3 size={17}/><span>Recent files</span></button>
         <div className="side-label tools-label">TOOLS</div>
-        {TOOL_GROUPS.map(group => <section className="side-group" key={group.title}><div className="side-group-title">{group.title}</div>{group.tools.map(tool => <button key={tool.id} className={`nav-item ${activeTool.id === tool.id ? 'nav-active' : ''}`} onClick={() => selectTool(tool)}><tool.icon size={16}/><span>{tool.label}</span></button>)}</section>)}
+        {TOOL_GROUPS.map(group => <section className="side-group" key={group.title}><div className="side-group-title">{group.title}</div>{group.tools.map(tool => <button key={tool.id} className={`nav-item ${activeTool.id === tool.id ? 'nav-active' : ''}`} disabled={busy} onClick={() => selectTool(tool)}><tool.icon size={16}/><span>{tool.label}</span></button>)}</section>)}
       </div>
       <div className="sidebar-bottom"><div className="privacy-card"><span className="privacy-icon"><LockKeyhole size={16}/></span><div><strong>{engineMode === 'server' ? 'Your server, your rules' : 'Your files stay yours'}</strong><small>{engineMode === 'server' ? 'Sent only to the server you configured.' : 'Processed on this device. Never uploaded.'}</small></div><Check size={14} className="privacy-check"/></div><button className="help-link" onClick={() => document.getElementById('privacy-note')?.scrollIntoView({ behavior: 'smooth' })}><CircleHelp size={16}/> Help & privacy</button><div className="side-footer">PAPERFLOW STUDIO <span>·</span> FREE</div></div>
     </aside>
     <main className="main" id="top">
-      <header className="topbar"><div className="crumb"><span>Workspace</span><span className="crumb-slash">/</span><strong>{activeTool.label}</strong></div><div className="top-actions"><span className="secure-pill"><ShieldCheck size={14}/> {engineMode === 'server' ? 'Your conversion server' : 'Local in browser'}</span><button className={`engine-trigger ${engineMode === 'server' ? 'engine-on' : ''}`} onClick={() => setServerPanel(open => !open)}><Server size={14}/><span>Engine</span><ChevronDown size={13}/></button><button className="avatar" title="Paperflow workspace">P</button>{serverPanel && <div className="engine-panel"><div className="engine-panel-heading"><span className="engine-panel-icon"><Server size={17}/></span><div><strong>Choose your engine</strong><small>Your own server. No conversion API provider.</small></div><button className="engine-close" onClick={() => setServerPanel(false)} aria-label="Close engine settings"><X size={16}/></button></div><label>Self-hosted server URL<input value={serverUrl} onChange={e => setServerUrl(e.target.value)} placeholder="https://your-server.example (no /api)" spellCheck="false"/></label><label>Server API key <span className="optional-label">optional</span><input type="password" value={apiKey} onChange={e => setApiKey(e.target.value)} placeholder="Only if configured on your server" autoComplete="off"/></label><small className="key-note">The key is kept in this tab's session storage, not local storage.</small><div className={`engine-health ${serverStatus}`}><span/>{serverStatus === 'online' ? 'Self-hosted engines are ready' : serverStatus === 'degraded' ? 'Server responded; some engines are missing' : serverStatus === 'checking' ? 'Checking your server…' : serverStatus === 'offline' ? 'Could not reach this server' : 'Test the connection before switching'}</div><div className="engine-panel-actions"><button className="engine-secondary" onClick={testEngine} disabled={serverStatus === 'checking'}>Test connection</button><button className="engine-secondary" onClick={() => saveEngineSettings('browser')}>Use browser</button><button className="engine-save" onClick={() => saveEngineSettings('server')}>Use my server</button></div></div>}</div></header>
+      <header className="topbar"><div className="crumb"><span>Workspace</span><span className="crumb-slash">/</span><strong>{activeTool.label}</strong></div><div className="top-actions"><span className="secure-pill"><ShieldCheck size={14}/> {engineMode === 'server' ? 'Your conversion server' : 'Local in browser'}</span><button className={`engine-trigger ${engineMode === 'server' ? 'engine-on' : ''}`} onClick={() => setServerPanel(open => !open)}><Server size={14}/><span>Engine</span><ChevronDown size={13}/></button><span className="avatar" title="Paperflow workspace" aria-label="Paperflow workspace">P</span>{serverPanel && <div className="engine-panel"><div className="engine-panel-heading"><span className="engine-panel-icon"><Server size={17}/></span><div><strong>Choose your engine</strong><small>Your own server. No conversion API provider.</small></div><button className="engine-close" onClick={() => setServerPanel(false)} aria-label="Close engine settings"><X size={16}/></button></div>{selfHostedBuild ? <small className="key-note">Using this Render service's own engines; no URL or API key is needed. Visual Word uses 300 DPI and is limited to 5 pages on Render Free.</small> : <><label>Self-hosted server URL<input value={serverUrl} onChange={e => { setServerUrl(e.target.value); setServerMessage(''); setServerStatus('unknown'); setServerCapabilities(null); }} placeholder="https://your-server.example (no /api)" spellCheck="false"/></label><label>Server API key <span className="optional-label">optional</span><input type="password" value={apiKey} onChange={e => setApiKey(e.target.value)} placeholder="Only if configured on your server" autoComplete="off"/></label><small className="key-note">The key is kept in this tab's session storage, not local storage.</small></>}<div className={`engine-health ${serverStatus}`}><span/>{serverStatus === 'online' ? 'Self-hosted engines are ready' : serverStatus === 'degraded' ? 'Server responded; some engines are missing' : serverStatus === 'checking' ? 'Checking your server…' : serverStatus === 'offline' ? 'Could not reach this server' : 'Test the connection before switching'}</div>{serverMessage && <div className="engine-message" role="status">{serverMessage}</div>}<div className="engine-panel-actions"><button className="engine-secondary" onClick={testEngine} disabled={serverStatus === 'checking'}>Test connection</button><button className="engine-secondary" onClick={() => saveEngineSettings('browser')}>Use browser</button><button className="engine-save" onClick={() => saveEngineSettings('server')}>Use my server</button></div></div>}</div></header>
       <div className="page-content">
         <section className="welcome"><div><div className="eyebrow"><Sparkles size={14}/> DOCUMENT WORKSPACE</div><h1>Make your files <span>work for you.</span></h1><p>{engineMode === 'server' ? 'Your files are processed by your own self-hosted conversion engines.' : 'Convert, recognize, and organize documents—all right here in your browser.'}</p></div><div className="welcome-art" aria-hidden="true"><div className="art-circle"></div><div className="art-paper"><span className="art-line long"></span><span className="art-line"></span><span className="art-line short"></span><span className="art-stamp"><ScanText size={19}/></span></div><div className="art-spark spark-one">✳</div><div className="art-spark spark-two">✦</div></div></section>
         <section className="workspace-grid">
           <div className="panel convert-panel">
-            <div className="panel-heading"><div><span className={`heading-icon ${activeTool.tone}`}><activeTool.icon size={19}/></span><div><h2>{activeTool.label}</h2><p>{activeTool.id === 'word-pdf' && engineMode === 'server' ? 'Rendered by your self-hosted LibreOffice engine; fonts/layout can differ from Microsoft Office.' : activeTool.id === 'word-pdf' ? toolDescriptions[activeTool.id] : activeTool.id === 'pdf-text' && engineMode === 'server' ? 'Reconstruct PDF layout into DOCX with your self-hosted PDF converter.' : toolDescriptions[activeTool.id]}</p></div></div><button className="more-btn" title="More options"><MoreHorizontal size={20}/></button></div>
-            {activeTool.id === 'pdf-visual-docx' && engineMode !== 'server' && <div className="engine-mode-hint">This visual-preservation export needs the self-hosted renderer. Open <strong>Engine</strong>, configure your server, then select <strong>Use my server</strong>.</div>}
+            <div className="panel-heading"><div><span className={`heading-icon ${activeTool.tone}`}><activeTool.icon size={19}/></span><div><h2>{activeTool.label}</h2><p>{activeTool.id === 'word-pdf' && engineMode === 'server' ? 'Rendered by your self-hosted LibreOffice engine; fonts/layout can differ from Microsoft Office.' : activeTool.id === 'word-pdf' ? toolDescriptions[activeTool.id] : activeTool.id === 'pdf-text' && engineMode === 'server' ? 'Reconstruct PDF layout into DOCX with your self-hosted PDF converter.' : toolDescriptions[activeTool.id]}</p></div></div><button className="more-btn" title="More options" aria-label="More conversion options" aria-expanded={toolMenuOpen} onClick={() => setToolMenuOpen(open => !open)}><MoreHorizontal size={20}/></button>{toolMenuOpen && <div className="tool-options-menu" role="menu"><button role="menuitem" disabled={!file || busy} onClick={clearCurrent}>Clear selected file</button><button role="menuitem" onClick={() => { setServerPanel(true); setToolMenuOpen(false); }}>Engine settings</button><button role="menuitem" onClick={() => { document.getElementById('privacy-note')?.scrollIntoView({ behavior: 'smooth' }); setToolMenuOpen(false); }}>Help & privacy</button></div>}</div>
+            {activeTool.id === 'pdf-visual-docx' && engineMode !== 'server' && <div className="engine-mode-hint">This runs locally in your browser with the bundled English OCR model. Text recognition and font matching may need correction.</div>}
             {!file ? <div className={`dropzone ${dragging ? 'drag-over' : ''}`} onDragOver={e => { e.preventDefault(); setDragging(true); }} onDragLeave={() => setDragging(false)} onDrop={onDrop} onClick={() => inputRef.current?.click()} role="button" tabIndex={0} onKeyDown={e => e.key === 'Enter' && inputRef.current?.click()}>
-              <input ref={inputRef} type="file" accept={activeTool.accepts} hidden onChange={e => acceptFile(e.target.files?.[0])}/><div className="upload-orbit"><Upload size={22}/><span className="orbit-plus">+</span></div><h3>Drop your file here</h3><p>or <button className="browse-link" onClick={e => { e.stopPropagation(); inputRef.current?.click(); }}>browse files</button> from your device</p><span className="file-limit">{activeTool.formats} <i>·</i> UP TO 80 MB</span>
-            </div> : <div className="file-card"><div className={`file-type ${file.type === 'application/pdf' ? 'type-pdf' : file.type.startsWith('image/') ? 'type-image' : 'type-doc'}`}>{file.type === 'application/pdf' ? <FileText size={20}/> : file.type.startsWith('image/') ? <Image size={20}/> : <FileText size={20}/>}</div><div className="file-details"><strong>{file.name}</strong><span>{prettySize(file.size)} <i>·</i> Ready to process</span></div><button className="remove-file" onClick={() => { setFile(null); setResult(null); setOcrText(''); }} aria-label="Remove file"><X size={17}/></button></div>}
+              <input ref={inputRef} type="file" accept={activeTool.id === 'word-pdf' && engineMode === 'browser' ? '.docx' : activeTool.accepts} multiple={activeTool.id === 'image-pdf'} hidden onChange={e => { acceptFiles(e.target.files); e.target.value = ''; }}/><div className="upload-orbit"><Upload size={22}/><span className="orbit-plus">+</span></div><h3>Drop your file here</h3><p>or <button className="browse-link" onClick={e => { e.stopPropagation(); inputRef.current?.click(); }}>browse files</button> from your device</p><span className="file-limit">{activeTool.id === 'word-pdf' && engineMode === 'browser' ? 'DOCX only in browser mode' : activeTool.formats} <i>·</i> UP TO {engineMode === 'server' ? (serverCapabilities?.max_upload_mb || 10) : 80} MB{activeTool.id === 'image-pdf' ? ` · MAX ${engineMode === 'server' ? (serverCapabilities?.max_image_files || 5) : 5} SCANNED IMAGES` : ''}</span>
+            </div> : <div className="file-card"><div className={`file-type ${file.type === 'application/pdf' ? 'type-pdf' : file.type.startsWith('image/') ? 'type-image' : 'type-doc'}`}>{file.type === 'application/pdf' ? <FileText size={20}/> : file.type.startsWith('image/') ? <Image size={20}/> : <FileText size={20}/>}</div><div className="file-details"><strong>{file.name}{batchFiles.length > 1 ? ` + ${batchFiles.length - 1} more` : ''}</strong><span>{prettySize(batchFiles.reduce((sum, item) => sum + item.size, 0) || file.size)}{batchFiles.length > 1 ? ` · ${batchFiles.length} images` : ''} <i>·</i> Ready to process</span></div><button className="remove-file" disabled={busy} onClick={clearCurrent} aria-label="Remove file"><X size={17}/></button></div>}
             {error && <div className="error-message"><X size={15}/>{error}</div>}
             {busy && <div className="progress-block"><div className="progress-meta"><span>{activeTool.id.startsWith('ocr') ? 'Recognizing page content…' : 'Working on your file…'}</span><span>{progress}%</span></div><div className="progress-track"><span style={{ width: `${progress}%` }}/></div><small>{engineMode === 'server' ? 'The file is being sent to your configured server over this connection.' : 'Keep this tab open while processing runs locally.'}</small></div>}
             {result && <div className="result-card"><div className="success-badge"><BadgeCheck size={18}/></div><div className="result-copy"><strong>{result.label}</strong><span>{result.name || 'Your text is ready to edit'}</span></div>{result.blob && <button className="download-button" onClick={() => downloadBlob(result.blob, result.name)}><ArrowDownToLine size={16}/> Download</button>}</div>}
@@ -333,10 +516,10 @@ export default function App() {
             <div className="convert-footer"><div className="local-note"><LockKeyhole size={14}/><span>{engineMode === 'server' ? 'Your self-hosted engine' : '100% local processing'}</span></div><button className="primary-button" disabled={!canRun} onClick={run}>{busy ? <><span className="button-spinner"/> Processing</> : <>{activeTool.id.startsWith('ocr') ? 'Recognize text' : 'Convert file'} <ArrowRight size={16}/></>}</button></div>
             {(activeTool.id.startsWith('ocr') && (result || ocrText)) && <div className="text-editor"><div className="editor-heading"><div><strong>Recognized text</strong><span>Edit the text below, then export a copy.</span></div><span className="edit-tag">EDITABLE</span></div><textarea value={ocrText} onChange={e => setOcrText(e.target.value)} placeholder="Recognized text will appear here…" aria-label="Recognized editable text"/><div className="export-row"><span>Export text as</span><button onClick={() => exportText('txt')}>.TXT</button><button onClick={() => exportText('docx')}>.DOCX</button><button onClick={() => exportText('pdf')}>.PDF</button></div></div>}
           </div>
-          <aside className="right-column"><div className="insight-card"><div className="insight-top"><span className="insight-icon"><ScanText size={18}/></span><span className="recommend-label">GOOD TO KNOW</span></div><h3>Scanned document?</h3><p>A scan is a picture of text. Use OCR to recognize its words, make it searchable, and export editable text.</p><button className="text-action" onClick={() => selectTool(ALL_TOOLS.find(t => t.id === 'ocr-pdf'))}>Try PDF OCR <ArrowRight size={15}/></button><div className="insight-decoration">Aa</div></div><div className="how-card"><div className="how-title"><span className="how-icon"><ShieldCheck size={16}/></span><strong>{engineMode === 'server' ? 'Self-hosted processing' : 'Private by default'}</strong></div><p>{engineMode === 'server' ? 'The file is sent to the server URL you configured. You control that machine and its retention.' : 'Your documents never leave this browser. Files are processed locally and are not saved to a server.'}</p><div className="how-foot"><CloudOff size={14}/>{engineMode === 'server' ? 'NO THIRD-PARTY CONVERSION API' : 'DOCUMENT NEVER UPLOADED'}</div></div><div className="tip-card"><div className="tip-icon"><Zap size={15}/></div><div><strong>Quick tip</strong><p>For clearer OCR, upload a sharp scan with straight, well-lit pages.</p></div></div></aside>
+          <aside className="right-column"><div className="insight-card"><div className="insight-top"><span className="insight-icon"><ScanText size={18}/></span><span className="recommend-label">GOOD TO KNOW</span></div><h3>Scanned document?</h3><p>A scan is a picture of text. Use OCR to recognize its words, make it searchable, and export editable text.</p><button className="text-action" disabled={busy} onClick={() => selectTool(ALL_TOOLS.find(t => t.id === 'ocr-pdf'))}>Try PDF OCR <ArrowRight size={15}/></button><div className="insight-decoration">Aa</div></div><div className="how-card"><div className="how-title"><span className="how-icon"><ShieldCheck size={16}/></span><strong>{engineMode === 'server' ? 'Self-hosted processing' : 'Private by default'}</strong></div><p>{engineMode === 'server' ? 'The file is sent to the server URL you configured. You control that machine and its retention.' : 'Your documents never leave this browser. Files are processed locally and are not saved to a server.'}</p><div className="how-foot"><CloudOff size={14}/>{engineMode === 'server' ? 'NO THIRD-PARTY CONVERSION API' : 'DOCUMENT NEVER UPLOADED'}</div></div><div className="tip-card"><div className="tip-icon"><Zap size={15}/></div><div><strong>Quick tip</strong><p>For clearer OCR, upload a sharp scan with straight, well-lit pages.</p></div></div></aside>
         </section>
-        <section className="tools-section"><div className="section-heading"><div><span className="eyebrow">PICK UP WHERE YOU LEFT OFF</span><h2>Explore all tools</h2></div><span className="tools-caption">{ALL_TOOLS.length} browser-based tools</span></div><div className="tool-groups">{TOOL_GROUPS.map(group => <div className="tool-group" key={group.title}><h3>{group.title}</h3><div className="tool-cards">{group.tools.map(tool => <button className={`tool-card ${activeTool.id === tool.id ? 'tool-selected' : ''}`} key={tool.id} onClick={() => selectTool(tool)}><span className={iconClass(tool.tone)}><tool.icon size={18}/></span><strong>{tool.label}</strong><span className="card-arrow"><ArrowRight size={15}/></span>{tool.featured && <i className="feature-dot"/>}</button>)}</div></div>)}</div></section>
-        <section className="recent-section" id="recent"><div className="section-heading recent-heading"><div><span className="eyebrow">YOUR WORKSPACE</span><h2>Recent activity</h2></div>{history.length > 0 && <button className="clear-history" onClick={() => { setHistory([]); localStorage.removeItem('paperflow-history'); }}>Clear history</button>}</div>{history.length ? <div className="history-list">{history.map(item => <div className="history-row" key={item.id}><div className="history-icon"><FileText size={17}/></div><div className="history-file"><strong>{item.name}</strong><span>{item.action} <i>·</i> {item.size ? prettySize(item.size) : 'Browser processed'}</span></div><span className="history-date">{item.at}</span><Check className="history-check" size={16}/></div>)}</div> : <div className="empty-history"><div className="empty-clock"><Clock3 size={18}/></div><div><strong>Your recent files will show up here</strong><span>Conversions are kept on this device only.</span></div></div>}</section>
+        <section className="tools-section" id="tools"><div className="section-heading"><div><span className="eyebrow">PICK UP WHERE YOU LEFT OFF</span><h2>Explore all tools</h2></div><span className="tools-caption">{ALL_TOOLS.length} browser-based tools</span></div><div className="tool-groups">{TOOL_GROUPS.map(group => <div className="tool-group" key={group.title}><h3>{group.title}</h3><div className="tool-cards">{group.tools.map(tool => <button className={`tool-card ${activeTool.id === tool.id ? 'tool-selected' : ''}`} key={tool.id} disabled={busy} onClick={() => selectTool(tool)}><span className={iconClass(tool.tone)}><tool.icon size={18}/></span><strong>{tool.label}</strong><span className="card-arrow"><ArrowRight size={15}/></span>{tool.featured && <i className="feature-dot"/>}</button>)}</div></div>)}</div></section>
+        <section className="recent-section" id="recent"><div className="section-heading recent-heading"><div><span className="eyebrow">YOUR WORKSPACE</span><h2>Recent activity</h2></div>{history.length > 0 && <button className="clear-history" onClick={() => { setHistory([]); storageRemove('localStorage', 'paperflow-history'); }}>Clear history</button>}</div>{history.length ? <div className="history-list">{history.map(item => <div className="history-row" key={item.id}><div className="history-icon"><FileText size={17}/></div><div className="history-file"><strong>{item.name}</strong><span>{item.action} <i>·</i> {item.size ? prettySize(item.size) : 'Browser processed'}</span></div><span className="history-date">{item.at}</span><Check className="history-check" size={16}/></div>)}</div> : <div className="empty-history"><div className="empty-clock"><Clock3 size={18}/></div><div><strong>Your recent files will show up here</strong><span>Conversions are kept on this device only.</span></div></div>}</section>
         <footer className="page-footer" id="privacy-note"><span>paperflow<span className="brand-period">.</span> <i>Simple tools. Thoughtful privacy.</i></span><span><LockKeyhole size={13}/>{engineMode === 'server' ? 'Sent to your configured server only' : 'Your files stay on your device'}</span></footer>
       </div>
     </main>

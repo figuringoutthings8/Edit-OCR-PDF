@@ -1,0 +1,233 @@
+from __future__ import annotations
+
+import re
+from pathlib import Path
+
+import cv2
+import numpy as np
+import pytesseract
+from docx import Document
+from docx.enum.section import WD_SECTION
+from docx.oxml import OxmlElement
+from docx.oxml.ns import qn
+from docx.shared import Inches, Pt
+from lxml import etree
+from PIL import Image
+
+VML_NS = "urn:schemas-microsoft-com:vml"
+OFFICE_NS = "urn:schemas-microsoft-com:office:office"
+
+
+def _set_section(section, width, height):
+    section.page_width = width
+    section.page_height = height
+    section.top_margin = section.bottom_margin = Inches(0)
+    section.left_margin = section.right_margin = Inches(0)
+    section.header_distance = section.footer_distance = Inches(0)
+
+
+def _float_picture_behind(run, image_path, width, height):
+    inline = run.add_picture(str(image_path), width=width, height=height)._inline
+    anchor = OxmlElement("wp:anchor")
+    for key, value in {
+        "distT": "0", "distB": "0", "distL": "0", "distR": "0", "simplePos": "0",
+        "relativeHeight": "0", "behindDoc": "1", "locked": "0", "layoutInCell": "1", "allowOverlap": "1",
+    }.items():
+        anchor.set(key, value)
+    simple = OxmlElement("wp:simplePos")
+    simple.set("x", "0")
+    simple.set("y", "0")
+    anchor.append(simple)
+    for axis in ("H", "V"):
+        position = OxmlElement(f"wp:position{axis}")
+        position.set("relativeFrom", "page")
+        offset = OxmlElement("wp:posOffset")
+        offset.text = "0"
+        position.append(offset)
+        anchor.append(position)
+    for tag, values in (
+        ("wp:extent", {"cx": str(inline.extent.cx), "cy": str(inline.extent.cy)}),
+        ("wp:effectExtent", {"l": "0", "t": "0", "r": "0", "b": "0"}),
+    ):
+        element = OxmlElement(tag)
+        for key, value in values.items():
+            element.set(key, value)
+        anchor.append(element)
+    anchor.append(OxmlElement("wp:wrapNone"))
+    for child in list(inline):
+        if child.tag.rsplit("}", 1)[-1] in {"docPr", "cNvGraphicFramePr", "graphic"}:
+            anchor.append(child)
+    inline.getparent().replace(inline, anchor)
+
+
+def _add_textbox(paragraph, shape_id, box, text, page_width_pt, dpi, color):
+    x_px, y_px, right_px, bottom_px = box
+    x = x_px * 72 / dpi
+    y = max(0, y_px * 72 / dpi - 1.5)
+    width = max(12, page_width_pt - x - 6)
+    height_px = max(10, bottom_px - y_px)
+    font_size = max(6.5, min(24, height_px * 72 / dpi * 1.28))
+    height = max(font_size * 1.45, height_px * 72 / dpi + 3)
+    is_heading = len(text) >= 7 and text.upper() == text and any(ch.isalpha() for ch in text)
+
+    pict = OxmlElement("w:pict")
+    shape_type = etree.SubElement(pict, etree.QName(VML_NS, "shapetype"), id="_x0000_t202", coordsize="21600,21600")
+    shape_type.set(etree.QName(OFFICE_NS, "spt"), "202")
+    shape_type.set("path", "m,l,21600r21600,l21600,xe")
+    etree.SubElement(shape_type, etree.QName(VML_NS, "stroke")).set("joinstyle", "miter")
+    etree.SubElement(shape_type, etree.QName(VML_NS, "path")).set(etree.QName(OFFICE_NS, "connecttype"), "rect")
+
+    shape = etree.SubElement(pict, etree.QName(VML_NS, "shape"), id=f"EditableOCR{shape_id}", type="#_x0000_t202", filled="f", stroked="f")
+    shape.set("style", (
+        f"position:absolute;margin-left:{x:.3f}pt;margin-top:{y:.3f}pt;width:{width:.3f}pt;height:{height:.3f}pt;"
+        f"z-index:{shape_id + 10};mso-position-horizontal-relative:page;mso-position-vertical-relative:page;mso-wrap-style:none"
+    ))
+    textbox = etree.SubElement(shape, etree.QName(VML_NS, "textbox"), inset="0,0,0,0")
+    contents = etree.SubElement(textbox, qn("w:txbxContent"))
+    p = OxmlElement("w:p")
+    ppr = OxmlElement("w:pPr")
+    spacing = OxmlElement("w:spacing")
+    spacing.set(qn("w:before"), "0")
+    spacing.set(qn("w:after"), "0")
+    spacing.set(qn("w:line"), str(round(font_size * 1.22 * 20)))
+    spacing.set(qn("w:lineRule"), "exact")
+    ppr.append(spacing)
+    justification = OxmlElement("w:jc")
+    justification.set(qn("w:val"), "left")
+    ppr.append(justification)
+    p.append(ppr)
+    run = OxmlElement("w:r")
+    rpr = OxmlElement("w:rPr")
+    fonts = OxmlElement("w:rFonts")
+    fonts.set(qn("w:ascii"), "Arial")
+    fonts.set(qn("w:hAnsi"), "Arial")
+    fonts.set(qn("w:eastAsia"), "Arial")
+    rpr.append(fonts)
+    size = OxmlElement("w:sz")
+    size.set(qn("w:val"), str(round(font_size * 2)))
+    rpr.append(size)
+    size_cs = OxmlElement("w:szCs")
+    size_cs.set(qn("w:val"), str(round(font_size * 2)))
+    rpr.append(size_cs)
+    ink = OxmlElement("w:color")
+    ink.set(qn("w:val"), color)
+    rpr.append(ink)
+    if is_heading:
+        rpr.append(OxmlElement("w:b"))
+        underline = OxmlElement("w:u")
+        underline.set(qn("w:val"), "single")
+        rpr.append(underline)
+    run.append(rpr)
+    value = OxmlElement("w:t")
+    value.set("{http://www.w3.org/XML/1998/namespace}space", "preserve")
+    value.text = text
+    run.append(value)
+    p.append(run)
+    contents.append(p)
+    shape_run = OxmlElement("w:r")
+    shape_run.append(pict)
+    paragraph._p.append(shape_run)
+
+
+def _clean_and_ocr_page(image_path: Path, language: str, dpi: int):
+    rgb = np.asarray(Image.open(image_path).convert("RGB"))
+    height, width = rgb.shape[:2]
+    try:
+        data = pytesseract.image_to_data(
+            Image.fromarray(rgb), lang=language, output_type=pytesseract.Output.DICT, timeout=180
+        )
+    except pytesseract.TesseractNotFoundError as exc:
+        raise RuntimeError("Tesseract OCR is not installed in the server image.") from exc
+    except pytesseract.TesseractError as exc:
+        raise RuntimeError("OCR failed while building the editable page. Check the selected language model.") from exc
+
+    line_words = {}
+    word_boxes = []
+    for i, raw_text in enumerate(data.get("text", [])):
+        text = re.sub(r"\s+", " ", str(raw_text)).strip()
+        try:
+            confidence = float(data["conf"][i])
+        except (ValueError, TypeError, KeyError):
+            continue
+        x = int(data["left"][i]); y = int(data["top"][i])
+        w = int(data["width"][i]); h = int(data["height"][i])
+        # Keep uncertain handwriting and artwork in the raster layer; expose confident OCR text
+        # anywhere on the page so dates, headings, and footer details are not silently omitted.
+        if not text or confidence < 70 or w <= 0 or h <= 0:
+            continue
+        key = (data["block_num"][i], data["par_num"][i], data["line_num"][i])
+        line_words.setdefault(key, []).append((x, y, x + w, y + h, text))
+        word_boxes.append((x, y, x + w, y + h))
+
+    mask = np.zeros((height, width), dtype=np.uint8)
+    gray = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY)
+    for x0, y0, x1, y1 in word_boxes:
+        pad = 3
+        left = max(0, x0 - pad); top = max(0, y0 - pad)
+        right = min(width, x1 + pad); bottom = min(height, y1 + pad)
+        roi_rgb = rgb[top:bottom, left:right]
+        roi_gray = gray[top:bottom, left:right]
+        # Remove only near-neutral, dark glyph pixels. Colored stamps/watermarks are not included.
+        neutral = (roi_rgb.max(axis=2).astype(np.int16) - roi_rgb.min(axis=2).astype(np.int16)) < 55
+        core = (roi_gray < 155) & neutral
+        mask[top:bottom, left:right] = np.maximum(mask[top:bottom, left:right], core.astype(np.uint8) * 255)
+    mask = cv2.dilate(mask, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5)), iterations=1)
+    if np.any(mask):
+        clean_bgr = cv2.inpaint(cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR), mask, 3, cv2.INPAINT_TELEA)
+        cleaned = cv2.cvtColor(clean_bgr, cv2.COLOR_BGR2RGB)
+    else:
+        cleaned = rgb
+
+    lines = []
+    for words in line_words.values():
+        words.sort(key=lambda item: item[0])
+        text = " ".join(word[4] for word in words).strip()
+        if not text:
+            continue
+        x0 = min(word[0] for word in words); y0 = min(word[1] for word in words)
+        x1 = max(word[2] for word in words); y1 = max(word[3] for word in words)
+        # Use a near-black sample from the original glyph pixels, falling back to a print-like charcoal.
+        patch = rgb[max(0, y0):min(height, y1), max(0, x0):min(width, x1)]
+        dark = patch[(patch.max(axis=2) < 150) & ((patch.max(axis=2).astype(np.int16) - patch.min(axis=2).astype(np.int16)) < 55)] if patch.size else np.empty((0, 3))
+        if len(dark):
+            color = "".join(f"{int(v):02X}" for v in np.median(dark, axis=0))
+        else:
+            color = "202020"
+        lines.append(((x0, y0, x1, y1), text, color))
+    return Image.fromarray(cleaned), lines
+
+
+def pdf_to_faithful_docx(source: Path, pages: list[Path], out_dir: Path, dpi: int, language: str) -> Path:
+    """Make a same-page editable OCR Word file while retaining the rendered scan as artwork."""
+    if not pages:
+        raise RuntimeError("PDF renderer produced no pages for editable Word export.")
+    document = Document()
+    document.core_properties.title = f"{source.stem} — editable scan reconstruction"
+    shape_id = 0
+    for index, page_path in enumerate(pages):
+        if index:
+            section = document.add_section(WD_SECTION.NEW_PAGE)
+        else:
+            section = document.sections[0]
+        with Image.open(page_path) as page_image:
+            px_width, px_height = page_image.size
+        page_width = Inches(px_width / dpi)
+        page_height = Inches(px_height / dpi)
+        _set_section(section, page_width, page_height)
+
+        cleaned, lines = _clean_and_ocr_page(page_path, language, dpi)
+        clean_path = out_dir / f"{source.stem}-editable-page-{index + 1}-clean.png"
+        cleaned.save(clean_path, format="PNG", optimize=True)
+        paragraph = document.add_paragraph()
+        paragraph.paragraph_format.space_before = Pt(0)
+        paragraph.paragraph_format.space_after = Pt(0)
+        paragraph.paragraph_format.line_spacing = 1
+        _float_picture_behind(paragraph.add_run(), clean_path, page_width, page_height)
+        page_width_pt = px_width * 72 / dpi
+        for box, text, color in lines:
+            shape_id += 1
+            _add_textbox(paragraph, shape_id, box, text, page_width_pt, dpi, color)
+
+    output = out_dir / f"{source.stem}-editable.docx"
+    document.save(output)
+    return output

@@ -75,7 +75,7 @@ def _float_picture_behind(run, image_path, width, height):
     inline.getparent().replace(inline, anchor)
 
 
-def _add_textbox(paragraph, shape_id, box, text, page_width_pt, page_height_pt, image_width_px, image_height_px, color):
+def _add_textbox(paragraph, shape_id, box, text, page_width_pt, page_height_pt, image_width_px, image_height_px, color, alignment="left"):
     x_px, y_px, right_px, bottom_px = box
     scale_x = page_width_pt / image_width_px
     scale_y = page_height_pt / image_height_px
@@ -111,7 +111,7 @@ def _add_textbox(paragraph, shape_id, box, text, page_width_pt, page_height_pt, 
     spacing.set(qn("w:lineRule"), "exact")
     ppr.append(spacing)
     justification = OxmlElement("w:jc")
-    justification.set(qn("w:val"), "left")
+    justification.set(qn("w:val"), alignment if alignment in {"left", "center", "right"} else "left")
     ppr.append(justification)
     p.append(ppr)
     run = OxmlElement("w:r")
@@ -168,8 +168,9 @@ def _clean_and_ocr_page(image_path: Path, language: str, dpi: int):
         key = (data["block_num"][i], data["par_num"][i], data["line_num"][i])
         line_words.setdefault(key, []).append((x, y, x + w, y + h, text))
 
-    # Keep letterhead, logos, watermarks, signatures, and footer artwork untouched. Recognized
-    # body lines stay editable; a confidently recognized date is allowed above the body boundary.
+    # Do not discard OCR solely because it appears near a page edge. Header/footer
+    # placement is document-specific; confidence and valid word geometry are the
+    # adaptive inclusion criteria. Artwork outside glyph components remains raster.
     editable_lines = []
     word_boxes = []
     for words in line_words.values():
@@ -177,9 +178,6 @@ def _clean_and_ocr_page(image_path: Path, language: str, dpi: int):
         text = " ".join(word[4] for word in words).strip()
         x0 = min(word[0] for word in words); y0 = min(word[1] for word in words)
         x1 = max(word[2] for word in words); y1 = max(word[3] for word in words)
-        is_body = y0 >= int(height * 0.16) and y1 <= int(height * 0.94)
-        if not is_body and not DATE_LINE_RE.search(text):
-            continue
         word_boxes.extend((word[0], word[1], word[2], word[3]) for word in words)
         editable_lines.append((words, (x0, y0, x1, y1), text))
 
@@ -272,7 +270,16 @@ def pdf_to_faithful_docx(
         page_height_pt = page_height.pt
         for box, text, color in lines:
             shape_id += 1
-            _add_textbox(paragraph, shape_id, box, text, page_width_pt, page_height_pt, px_width, px_height, color)
+            x0, _y0, x1, _y1 = box
+            center_ratio = ((x0 + x1) / 2) / max(1, px_width)
+            right_ratio = x1 / max(1, px_width)
+            if 0.43 <= center_ratio <= 0.57 and (x1 - x0) / max(1, px_width) < 0.82:
+                alignment = "center"
+            elif right_ratio >= 0.90 and x0 / max(1, px_width) >= 0.10:
+                alignment = "right"
+            else:
+                alignment = "left"
+            _add_textbox(paragraph, shape_id, box, text, page_width_pt, page_height_pt, px_width, px_height, color, alignment)
 
     output = out_dir / f"{source.stem}-editable.docx"
     document.save(output)

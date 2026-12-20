@@ -100,13 +100,35 @@ export function cleanOcrGlyphs(canvas, words) {
     const regionLeft = Math.max(0, left - padEdge); const regionTop = Math.max(0, top - padEdge);
     const regionRight = Math.min(width, right + padEdge); const regionBottom = Math.min(height, bottom + padEdge);
     const regionWidth = regionRight - regionLeft; const regionHeight = regionBottom - regionTop;
+    const inkDeltas = [[], [], []];
+    for (let y = regionTop; y < regionBottom; y++) for (let x = regionLeft; x < regionRight; x++) {
+      const i = (y * width + x) * 4;
+      if (original[i + 3] < 200) continue;
+      const delta = [background[0] - original[i], background[1] - original[i + 1], background[2] - original[i + 2]];
+      if (Math.max(...delta.map(Math.abs)) > 100) for (let c = 0; c < 3; c++) inkDeltas[c].push(delta[c]);
+    }
+    if (!inkDeltas[0].length) {
+      positioned.push({ text: word.text.trim(), left, top, right, bottom, color: '202020', lineIndex: lineIndexByWord.get(word) ?? positioned.length });
+      continue;
+    }
+    const inkVector = inkDeltas.map(median);
+    const inkLength = Math.hypot(...inkVector);
+    if (inkLength < 1) {
+      positioned.push({ text: word.text.trim(), left, top, right, bottom, color: '202020', lineIndex: lineIndexByWord.get(word) ?? positioned.length });
+      continue;
+    }
+    const direction = inkVector.map(value => value / inkLength);
     const candidate = new Uint8Array(regionWidth * regionHeight); const visited = new Uint8Array(regionWidth * regionHeight); const queue = [];
     for (let y = regionTop; y < regionBottom; y++) for (let x = regionLeft; x < regionRight; x++) {
       const i = (y * width + x) * 4; const local = (y - regionTop) * regionWidth + x - regionLeft;
       if (original[i + 3] < 200) continue;
-      const contrast = Math.max(Math.abs(original[i] - background[0]), Math.abs(original[i + 1] - background[1]), Math.abs(original[i + 2] - background[2]));
-      if (contrast > 14) candidate[local] = 1;
-      if (contrast > 100) { visited[local] = 1; queue.push(local); }
+      const delta = [background[0] - original[i], background[1] - original[i + 1], background[2] - original[i + 2]];
+      const contrast = Math.max(...delta.map(Math.abs));
+      const projection = delta.reduce((sum, value, c) => sum + value * direction[c], 0);
+      const perpendicular = Math.sqrt(delta.reduce((sum, value, c) => sum + (value - projection * direction[c]) ** 2, 0));
+      const aligned = projection > 14 && perpendicular <= Math.max(12, projection * 0.4);
+      if (contrast > 14 && aligned) candidate[local] = 1;
+      if (contrast > 100 && aligned) { visited[local] = 1; queue.push(local); }
     }
     for (let head = 0; head < queue.length; head++) {
       const index = queue[head]; const x = index % regionWidth; const y = Math.floor(index / regionWidth);

@@ -136,12 +136,12 @@ def get_pdf_page_count(source: Path, out_dir: Path) -> int:
 
 
 def get_pdf_page_sizes_pt(source: Path) -> list[tuple[float, float]]:
-    """Read the visible CropBox dimensions (or MediaBox fallback), including page rotation."""
+    """Read full-sheet MediaBox dimensions, including rotation, to retain edge padding."""
     try:
         with pikepdf.open(source) as pdf:
             sizes = []
             for page in pdf.pages:
-                box = page.obj.get("/CropBox", page.obj.get("/MediaBox"))
+                box = page.obj.get("/MediaBox", page.obj.get("/CropBox"))
                 x0, y0, x1, y1 = (float(value) for value in box)
                 width, height = abs(x1 - x0), abs(y1 - y0)
                 rotation = int(page.obj.get("/Rotate", 0)) % 360
@@ -319,7 +319,7 @@ def ocr_image(source: Path, out_dir: Path, target: str, language: str) -> Path:
 
 def create_faithful_pdf_docx(source: Path, out_dir: Path, dpi: int, language: str, max_pages: int) -> Path:
     prefix = out_dir / f"{source.stem}-editable-page"
-    run_command(["pdftoppm", "-r", str(dpi), "-cropbox", "-png", str(source), str(prefix)], cwd=out_dir)
+    run_command(["pdftoppm", "-r", str(dpi), "-png", str(source), str(prefix)], cwd=out_dir)
     pages = sorted(out_dir.glob(f"{prefix.name}-*.png"), key=rendered_page_sort_key)
     if not pages:
         raise ConversionError("PDF renderer produced no pages for editable Word export.")

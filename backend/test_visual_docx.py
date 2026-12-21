@@ -74,7 +74,7 @@ def test_ocr_line_layout_fits_sample_text_to_its_detected_width_and_stays_on_pag
     assert y == pytest.approx(215.45, abs=0.1)
     assert x + width <= 592
     assert width == pytest.approx(538.28 - 67.34, abs=0.2)
-    assert font_size < 10  # the searchable source OCR reports about 9 pt for this line
+    assert font_size == pytest.approx(9.5, abs=0.05)  # modestly larger while staying close to the ~9 pt source
     assert height >= font_size
 
 
@@ -178,6 +178,30 @@ def test_lines_in_the_same_ocr_paragraph_share_a_consistent_font_size(tmp_path, 
     assert styles[0].startswith("position:absolute;margin-left:19.200pt")
     assert styles[1].startswith("position:absolute;margin-left:45.600pt")
     assert styles[2].startswith("position:absolute;margin-left:19.200pt")
+
+
+def test_uppercase_heading_is_bold_as_a_line_without_adding_a_duplicate_underline(tmp_path, monkeypatch):
+    source = tmp_path / "heading.pdf"
+    source.write_bytes(b"mock source")
+    page = tmp_path / "heading.png"
+    Image.new("RGB", (600, 900), "white").save(page)
+    paragraph_key = (1, 1)
+    line_key = (1, 1, 1)
+    words = ["TO", "WHOM", "IT", "MAY", "CONCERN"]
+    lines = [
+        ((80 + index * 55, 250, 125 + index * 55, 275), word, "202020", paragraph_key, line_key)
+        for index, word in enumerate(words)
+    ]
+    monkeypatch.setattr(visual_converter, "_clean_and_ocr_page", lambda *_args: (Image.new("RGB", (600, 900), "white"), lines))
+
+    output = visual_converter.pdf_to_faithful_docx(source, [page], tmp_path, 300, "eng", page_sizes_pt=[(144, 216)])
+    with ZipFile(output) as archive:
+        root = ET.fromstring(archive.read("word/document.xml"))
+    ns = {"w": "http://schemas.openxmlformats.org/wordprocessingml/2006/main"}
+    heading = " ".join(node.text or "" for node in root.findall(".//w:t", ns))
+    assert "TO WHOM IT MAY CONCERN" in heading
+    assert len(root.findall(".//w:txbxContent//w:b", ns)) == len(words)
+    assert root.findall(".//w:txbxContent//w:u", ns) == []
 
 
 def test_faithful_docx_keeps_each_mixed_dimension_page_full_bleed(tmp_path, monkeypatch):

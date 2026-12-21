@@ -41,7 +41,7 @@ export function fitOcrLineFont(words, renderScale) {
   const heightPt = pdfViewportPixelsToPoints((bottom - top) / renderScale);
   // Tesseract word boxes bound visible glyphs, not a full em box; scaling that ink height
   // by 0.76 (as if it included leading) made ordinary body text roughly one size too small.
-  return Math.max(0.5, Math.min(24, heightPt * 1.05, widthPt / estimatedTextWidthEm(text) * 0.96));
+  return Math.max(0.5, Math.min(24, heightPt * 1.05, widthPt / estimatedTextWidthEm(text) * 1.0));
 }
 
 export function fitParagraphFontCaps(lineFontCaps, paragraphByLine) {
@@ -65,7 +65,7 @@ export function fitOcrWordBox(box, renderScale, pageScale, pageWidthPt, pageHeig
   const sourceWidth = Math.max(1, pdfViewportPixelsToPoints((box.right - box.left) / renderScale));
   const sourceHeight = Math.max(1, pdfViewportPixelsToPoints((box.bottom - box.top) / renderScale));
   const fontLimit = lineFontSizeCap == null
-    ? Math.min(sourceHeight * 0.76, sourceWidth / estimatedTextWidthEm(box.text) * 0.96)
+    ? Math.min(sourceHeight * 0.76, sourceWidth / estimatedTextWidthEm(box.text) * 1.0)
     : lineFontSizeCap;
   const fontSize = Math.max(0.5, Math.min(Math.min(24, fontLimit) * pageScale, pageHeightPt / 1.4));
   if (Number.isFinite(baselineY)) {
@@ -118,17 +118,23 @@ export function cleanOcrGlyphs(canvas, words) {
       row.height = Math.max(row.height || 0, wordHeight);
     }
   }
-  const dateWords = new Set(rows.filter(row => DATE_LINE_RE.test(row.words.sort((a, b) => a.bbox.x0 - b.bbox.x0).map(word => word.text).join(' '))).flatMap(row => row.words));
+  rows.forEach(row => {
+    const text = row.words.sort((a, b) => a.bbox.x0 - b.bbox.x0).map(word => word.text).join(' ');
+    row.isBold = text.length >= 6 && text.toUpperCase() === text && /\p{L}/u.test(text);
+  });
+  const dateWords = new Set(rows.filter(row => DATE_LINE_RE.test(row.words.map(word => word.text).join(' '))).flatMap(row => row.words));
   const lineIndexByWord = new Map();
   const paragraphIndexByWord = new Map();
   const paragraphIndices = new Map();
   const baselineByWord = new Map();
+  const boldByWord = new Map();
   rows.forEach((row, index) => {
     const paragraphId = row.paragraphId ?? `unidentified-line-${index}`;
     if (!paragraphIndices.has(paragraphId)) paragraphIndices.set(paragraphId, paragraphIndices.size);
     row.words.forEach(word => {
       lineIndexByWord.set(word, index);
       paragraphIndexByWord.set(word, paragraphIndices.get(paragraphId));
+      boldByWord.set(word, row.isBold);
       const baseline = row.baseline;
       if (baseline && baseline.x1 !== baseline.x0) {
         const centerX = (word.bbox.x0 + word.bbox.x1) / 2;
@@ -166,13 +172,13 @@ export function cleanOcrGlyphs(canvas, words) {
       if (Math.max(...delta.map(Math.abs)) > 100) for (let c = 0; c < 3; c++) inkDeltas[c].push(delta[c]);
     }
     if (!inkDeltas[0].length) {
-      positioned.push({ text: word.text.trim(), left, top, right, bottom, color: '202020', lineIndex: lineIndexByWord.get(word) ?? positioned.length, paragraphIndex: paragraphIndexByWord.get(word) ?? positioned.length, baselineY: baselineByWord.get(word) });
+      positioned.push({ text: word.text.trim(), left, top, right, bottom, color: '202020', lineIndex: lineIndexByWord.get(word) ?? positioned.length, paragraphIndex: paragraphIndexByWord.get(word) ?? positioned.length, baselineY: baselineByWord.get(word), bold: boldByWord.get(word) ?? false });
       continue;
     }
     const inkVector = inkDeltas.map(median);
     const inkLength = Math.hypot(...inkVector);
     if (inkLength < 1) {
-      positioned.push({ text: word.text.trim(), left, top, right, bottom, color: '202020', lineIndex: lineIndexByWord.get(word) ?? positioned.length, paragraphIndex: paragraphIndexByWord.get(word) ?? positioned.length, baselineY: baselineByWord.get(word) });
+      positioned.push({ text: word.text.trim(), left, top, right, bottom, color: '202020', lineIndex: lineIndexByWord.get(word) ?? positioned.length, paragraphIndex: paragraphIndexByWord.get(word) ?? positioned.length, baselineY: baselineByWord.get(word), bold: boldByWord.get(word) ?? false });
       continue;
     }
     const direction = inkVector.map(value => value / inkLength);
@@ -204,7 +210,7 @@ export function cleanOcrGlyphs(canvas, words) {
       for (let c = 0; c < 3; c++) image.data[i + c] = background[c];
     }
     const color = ink[0].length ? ink.map(channel => Math.round(median(channel)).toString(16).padStart(2, '0')).join('').toUpperCase() : '202020';
-    positioned.push({ text: word.text.trim(), left, top, right, bottom, color: color || '202020', lineIndex: lineIndexByWord.get(word) ?? positioned.length, paragraphIndex: paragraphIndexByWord.get(word) ?? positioned.length, baselineY: baselineByWord.get(word) });
+    positioned.push({ text: word.text.trim(), left, top, right, bottom, color: color || '202020', lineIndex: lineIndexByWord.get(word) ?? positioned.length, paragraphIndex: paragraphIndexByWord.get(word) ?? positioned.length, baselineY: baselineByWord.get(word), bold: boldByWord.get(word) ?? false });
   }
   context.putImageData(image, 0, 0);
   return positioned;
@@ -284,7 +290,7 @@ export async function makePositionedPdfDocx(file, onProgress, {
             wrapStyle: 'none', zIndex: 10 + boxIndex,
           },
           children: [new Paragraph({ children: [new TextRun({
-            text: box.text, font: 'Arial', size: Math.round(fitted.fontSize * 2), color: box.color,
+            text: box.text, font: 'Arial', size: Math.round(fitted.fontSize * 2), color: box.color, bold: box.bold,
           })], spacing: { before: 0, after: 0 } })],
         }));
       });

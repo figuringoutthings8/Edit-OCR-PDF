@@ -110,7 +110,7 @@ def fit_ocr_textbox(box, text, page_width_pt, page_height_pt, image_width_px, im
     # line leading and multiplying by 0.76 undersized ordinary body text; allow a modest em-height
     # correction while keeping the independently measured line-width cap as a safety limit.
     height_limit = glyph_height_pt * 1.05
-    width_limit = available_width_pt / _estimated_text_width_em(text) * 0.96
+    width_limit = available_width_pt / _estimated_text_width_em(text) * 1.0
     caps = [24.0, width_limit]
     if font_size_cap is None:
         caps.append(height_limit)
@@ -144,7 +144,7 @@ def fit_ocr_word_textbox(box, text, font_size, page_width_pt, page_height_pt, im
     return x, y, width, height, font_size
 
 
-def _add_textbox(paragraph, shape_id, box, text, page_width_pt, page_height_pt, image_width_px, image_height_px, color, font_size_cap=None, baseline_px=None):
+def _add_textbox(paragraph, shape_id, box, text, page_width_pt, page_height_pt, image_width_px, image_height_px, color, font_size_cap=None, baseline_px=None, is_bold=False):
     if font_size_cap is None:
         x, y, width, height, font_size = fit_ocr_textbox(
             box, text, page_width_pt, page_height_pt, image_width_px, image_height_px
@@ -153,8 +153,6 @@ def _add_textbox(paragraph, shape_id, box, text, page_width_pt, page_height_pt, 
         x, y, width, height, font_size = fit_ocr_word_textbox(
             box, text, font_size_cap, page_width_pt, page_height_pt, image_width_px, image_height_px, baseline_px
         )
-    is_heading = len(text) >= 7 and text.upper() == text and any(ch.isalpha() for ch in text)
-
     pict = OxmlElement("w:pict")
     shape_type = etree.SubElement(pict, etree.QName(VML_NS, "shapetype"), id="_x0000_t202", coordsize="21600,21600")
     shape_type.set(etree.QName(OFFICE_NS, "spt"), "202")
@@ -197,11 +195,8 @@ def _add_textbox(paragraph, shape_id, box, text, page_width_pt, page_height_pt, 
     ink = OxmlElement("w:color")
     ink.set(qn("w:val"), color)
     rpr.append(ink)
-    if is_heading:
+    if is_bold:
         rpr.append(OxmlElement("w:b"))
-        underline = OxmlElement("w:u")
-        underline.set(qn("w:val"), "single")
-        rpr.append(underline)
     run.append(rpr)
     value = OxmlElement("w:t")
     value.set("{http://www.w3.org/XML/1998/namespace}space", "preserve")
@@ -364,8 +359,10 @@ def pdf_to_faithful_docx(
             row["bounds"][3] = max(row["bounds"][3], box[3])
         paragraph_candidates = {}
         line_candidates = {}
+        line_bold = {}
         for line_key, row in ocr_lines.items():
             text = " ".join(word for _box, word in row["words"])
+            line_bold[line_key] = len(text) >= 6 and text.upper() == text and any(char.isalpha() for char in text)
             candidate = fit_ocr_textbox(
                 tuple(row["bounds"]), text, page_width_pt, page_height_pt, px_width, px_height
             )[-1]
@@ -379,6 +376,7 @@ def pdf_to_faithful_docx(
             _add_textbox(
                 paragraph, shape_id, box, text, page_width_pt, page_height_pt, px_width, px_height,
                 color, font_size_cap=line_font, baseline_px=line_baselines.get(line_key),
+                is_bold=line_bold.get(line_key, False),
             )
 
     output = out_dir / f"{source.stem}-editable.docx"

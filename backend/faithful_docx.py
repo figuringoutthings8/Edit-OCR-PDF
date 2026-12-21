@@ -123,111 +123,65 @@ def fit_ocr_textbox(box, text, page_width_pt, page_height_pt, image_width_px, im
     return x, y, width, height, font_size
 
 
-def _minimum_word_spacing_offsets(words, fitted, page_width_pt):
-    """Move later word boxes only when estimated glyph advances would visibly collide."""
-    positions = [box[0] for box in fitted]
-    offsets = [0.0] * len(fitted)
-    for index in range(1, len(words)):
-        previous_text = words[index - 1][1].strip()
-        current_text = words[index][1].strip()
-        if not previous_text or not current_text or not previous_text[-1].isalnum() or not current_text[0].isalnum():
-            continue
-        previous_font = fitted[index - 1][4]
-        current_font = fitted[index][4]
-        advance = min(_estimated_text_width_em(previous_text) * previous_font, max(0.0, fitted[index - 1][2] - 0.5))
-        min_gap = min(previous_font, current_font) * 0.3
-        delta = max(0.0, positions[index - 1] + advance + min_gap - positions[index])
-        if not delta:
-            continue
-        available = max(0.0, min(page_width_pt - positions[later] - fitted[later][2] for later in range(index, len(fitted))))
-        shift = min(delta, available)
-        for later in range(index, len(fitted)):
-            positions[later] += shift
-            offsets[later] += shift
-    return offsets
-
-
-def fit_ocr_word_textbox(box, text, font_size, page_width_pt, page_height_pt, image_width_px, image_height_px, baseline_px=None, x_offset_pt=0.0):
-    """Place a word at its OCR coordinates without shrinking it to the ink-only word box."""
-    x0, y0, x1, y1 = box
-    scale_x = page_width_pt / image_width_px
-    scale_y = page_height_pt / image_height_px
-    x = min(max(0.0, x0 * scale_x + x_offset_pt), max(0.0, page_width_pt - 1))
-    y = min(max(0.0, y0 * scale_y), max(0.0, page_height_pt - 1))
-    available_width = max(1.0, page_width_pt - x)
-    font_size = min(font_size, available_width / _estimated_text_width_em(text), page_height_pt / 1.25)
-    if baseline_px is not None:
-        # Use the row's shared baseline instead of the varying top edge of each word's ink box.
-        y = min(max(0.0, baseline_px * scale_y - font_size * 0.82), max(0.0, page_height_pt - 1))
-    ink_width = max(1.0, (x1 - x0) * scale_x)
-    text_width = _estimated_text_width_em(text) * font_size + 0.5
-    width = min(available_width, max(ink_width + 0.5, text_width))
-    glyph_height = max(1.0, (y1 - y0) * scale_y)
-    height = min(page_height_pt, max(glyph_height + 1.0, font_size * 1.25))
-    y = min(y, max(0.0, page_height_pt - height))
-    return x, y, width, height, font_size
-
-
-def _add_textbox(paragraph, shape_id, box, text, page_width_pt, page_height_pt, image_width_px, image_height_px, color, font_size_cap=None, baseline_px=None, is_bold=False, x_offset_pt=0.0):
-    if font_size_cap is None:
-        x, y, width, height, font_size = fit_ocr_textbox(
-            box, text, page_width_pt, page_height_pt, image_width_px, image_height_px
-        )
-    else:
-        x, y, width, height, font_size = fit_ocr_word_textbox(
-            box, text, font_size_cap, page_width_pt, page_height_pt, image_width_px, image_height_px, baseline_px, x_offset_pt
-        )
+def _add_flow_textbox(paragraph, shape_id, lines, page_width_pt, page_height_pt, image_width_px, image_height_px):
+    """Overlay a single flowing text frame so enlarged OCR lines wrap instead of colliding."""
     pict = OxmlElement("w:pict")
     shape_type = etree.SubElement(pict, etree.QName(VML_NS, "shapetype"), id="_x0000_t202", coordsize="21600,21600")
     shape_type.set(etree.QName(OFFICE_NS, "spt"), "202")
     shape_type.set("path", "m,l,21600r21600,l21600,xe")
     etree.SubElement(shape_type, etree.QName(VML_NS, "stroke")).set("joinstyle", "miter")
     etree.SubElement(shape_type, etree.QName(VML_NS, "path")).set(etree.QName(OFFICE_NS, "connecttype"), "rect")
-
-    shape = etree.SubElement(pict, etree.QName(VML_NS, "shape"), id=f"EditableOCR{shape_id}", type="#_x0000_t202", filled="f", stroked="f")
+    shape = etree.SubElement(pict, etree.QName(VML_NS, "shape"), id=f"EditableOCRFlow{shape_id}", type="#_x0000_t202", filled="f", stroked="f")
     shape.set("style", (
-        f"position:absolute;margin-left:{x:.3f}pt;margin-top:{y:.3f}pt;width:{width:.3f}pt;height:{height:.3f}pt;"
+        f"position:absolute;margin-left:0pt;margin-top:0pt;width:{page_width_pt:.3f}pt;height:{page_height_pt:.3f}pt;"
         f"z-index:{shape_id + 10};mso-position-horizontal-relative:page;mso-position-vertical-relative:page;mso-wrap-style:none"
     ))
-    # Let Word grow the shape when users enlarge the font instead of clipping glyphs to OCR-sized bounds.
     textbox = etree.SubElement(shape, etree.QName(VML_NS, "textbox"), inset="0,0,0,0", style="mso-fit-shape-to-text:t;")
     contents = etree.SubElement(textbox, qn("w:txbxContent"))
-    p = OxmlElement("w:p")
-    ppr = OxmlElement("w:pPr")
-    spacing = OxmlElement("w:spacing")
-    spacing.set(qn("w:before"), "0")
-    spacing.set(qn("w:after"), "0")
-    # Leave line spacing automatic; exact OCR-derived leading would clip text after font-size edits.
-    ppr.append(spacing)
-    justification = OxmlElement("w:jc")
-    justification.set(qn("w:val"), "left")
-    ppr.append(justification)
-    p.append(ppr)
-    run = OxmlElement("w:r")
-    rpr = OxmlElement("w:rPr")
-    fonts = OxmlElement("w:rFonts")
-    fonts.set(qn("w:ascii"), "Arial")
-    fonts.set(qn("w:hAnsi"), "Arial")
-    fonts.set(qn("w:eastAsia"), "Arial")
-    rpr.append(fonts)
-    size = OxmlElement("w:sz")
-    size.set(qn("w:val"), str(round(font_size * 2)))
-    rpr.append(size)
-    size_cs = OxmlElement("w:szCs")
-    size_cs.set(qn("w:val"), str(round(font_size * 2)))
-    rpr.append(size_cs)
-    ink = OxmlElement("w:color")
-    ink.set(qn("w:val"), color)
-    rpr.append(ink)
-    if is_bold:
-        rpr.append(OxmlElement("w:b"))
-    run.append(rpr)
-    value = OxmlElement("w:t")
-    value.set("{http://www.w3.org/XML/1998/namespace}space", "preserve")
-    value.text = text
-    run.append(value)
-    p.append(run)
-    contents.append(p)
+    scale_x = page_width_pt / image_width_px
+    scale_y = page_height_pt / image_height_px
+    previous_bottom = 0.0
+    for left_px, top_px, bottom_px, runs in lines:
+        p = OxmlElement("w:p")
+        ppr = OxmlElement("w:pPr")
+        spacing = OxmlElement("w:spacing")
+        spacing.set(qn("w:before"), str(round(max(0.0, top_px - previous_bottom) * scale_y * 20)))
+        spacing.set(qn("w:after"), "0")
+        ppr.append(spacing)
+        indent = OxmlElement("w:ind")
+        indent.set(qn("w:left"), str(round(left_px * scale_x * 20)))
+        ppr.append(indent)
+        justification = OxmlElement("w:jc")
+        justification.set(qn("w:val"), "left")
+        ppr.append(justification)
+        p.append(ppr)
+        for text, color, font_size, is_bold in runs:
+            run = OxmlElement("w:r")
+            rpr = OxmlElement("w:rPr")
+            fonts = OxmlElement("w:rFonts")
+            fonts.set(qn("w:ascii"), "Arial")
+            fonts.set(qn("w:hAnsi"), "Arial")
+            fonts.set(qn("w:eastAsia"), "Arial")
+            rpr.append(fonts)
+            size = OxmlElement("w:sz")
+            size.set(qn("w:val"), str(round(font_size * 2)))
+            rpr.append(size)
+            size_cs = OxmlElement("w:szCs")
+            size_cs.set(qn("w:val"), str(round(font_size * 2)))
+            rpr.append(size_cs)
+            color_element = OxmlElement("w:color")
+            color_element.set(qn("w:val"), color)
+            rpr.append(color_element)
+            if is_bold:
+                rpr.append(OxmlElement("w:b"))
+            run.append(rpr)
+            value = OxmlElement("w:t")
+            value.set("{http://www.w3.org/XML/1998/namespace}space", "preserve")
+            value.text = text
+            run.append(value)
+            p.append(run)
+        contents.append(p)
+        previous_bottom = max(previous_bottom, bottom_px)
     shape_run = OxmlElement("w:r")
     shape_run.append(pict)
     paragraph._p.append(shape_run)
@@ -272,8 +226,8 @@ def _clean_and_ocr_page(image_path: Path, language: str, dpi: int):
         key = (data["block_num"][i], data["par_num"][i], data["line_num"][i])
         line_words.setdefault(key, []).append((x, y, x + w, y + h, text))
 
-    # Keep letterhead, logos, watermarks, signatures, and footer artwork untouched. Recognized
-    # body lines stay editable; a confidently recognized date is allowed above the body boundary.
+    # Expose horizontal letterhead copy outside the logo area, while retaining logos, seals,
+    # signatures, and footer artwork as raster. Body lines and recognized dates stay editable.
     editable_words = []
     word_boxes = []
     for key, words in line_words.items():
@@ -283,7 +237,8 @@ def _clean_and_ocr_page(image_path: Path, language: str, dpi: int):
         x0 = min(word[0] for word in words); y0 = min(word[1] for word in words)
         x1 = max(word[2] for word in words); y1 = max(word[3] for word in words)
         is_body = y0 >= int(height * 0.16) and y1 <= int(height * 0.94)
-        if not is_body and not DATE_LINE_RE.search(text):
+        is_letterhead_text = y1 <= int(height * 0.16) and x0 >= int(width * 0.14) and x1 - x0 >= int(width * 0.08)
+        if not is_body and not is_letterhead_text and not DATE_LINE_RE.search(text):
             continue
         word_boxes.extend((word[0], word[1], word[2], word[3]) for word in words)
         # Keep each OCR word at its own source location. This preserves the scan's exact
@@ -387,10 +342,9 @@ def pdf_to_faithful_docx(
         page_width_pt = page_width.pt
         page_height_pt = page_height.pt
         ocr_lines = {}
-        for box, text, _color, paragraph_key, line_key in lines:
-            row = ocr_lines.setdefault(line_key, {"paragraph": paragraph_key, "words": [], "bounds": [px_width, px_height, 0, 0], "baselines": []})
-            row["words"].append((box, text))
-            row["baselines"].append(box[3])
+        for box, text, color, paragraph_key, line_key in lines:
+            row = ocr_lines.setdefault(line_key, {"paragraph": paragraph_key, "words": [], "bounds": [px_width, px_height, 0, 0]})
+            row["words"].append((box, text, color))
             row["bounds"][0] = min(row["bounds"][0], box[0])
             row["bounds"][1] = min(row["bounds"][1], box[1])
             row["bounds"][2] = max(row["bounds"][2], box[2])
@@ -399,7 +353,7 @@ def pdf_to_faithful_docx(
         line_candidates = {}
         line_bold = {}
         for line_key, row in ocr_lines.items():
-            text = " ".join(word for _box, word in row["words"])
+            text = " ".join(word for _box, word, _color in row["words"])
             line_bold[line_key] = len(text) >= 6 and text.upper() == text and any(char.isalpha() for char in text)
             candidate = fit_ocr_textbox(
                 tuple(row["bounds"]), text, page_width_pt, page_height_pt, px_width, px_height
@@ -407,29 +361,18 @@ def pdf_to_faithful_docx(
             line_candidates[line_key] = candidate
             paragraph_candidates.setdefault(row["paragraph"], []).append(candidate)
         paragraph_sizes = {key: float(np.median(sizes)) for key, sizes in paragraph_candidates.items()}
-        line_baselines = {key: float(np.median(row["baselines"])) for key, row in ocr_lines.items() if row["baselines"]}
-        line_word_offsets = {}
-        for line_key, row in ocr_lines.items():
+        flow_lines = []
+        for line_key, row in sorted(ocr_lines.items(), key=lambda item: (item[1]["bounds"][1], item[1]["bounds"][0])):
             line_font = min(paragraph_sizes[row["paragraph"]], line_candidates[line_key])
             ordered_words = sorted(row["words"], key=lambda item: item[0][0])
-            fitted_words = [
-                fit_ocr_word_textbox(
-                    box, text, line_font, page_width_pt, page_height_pt, px_width, px_height,
-                    line_baselines.get(line_key),
-                )
-                for box, text in ordered_words
-            ]
-            offsets = _minimum_word_spacing_offsets(ordered_words, fitted_words, page_width_pt)
-            for (box, text), offset in zip(ordered_words, offsets):
-                line_word_offsets[(line_key, box, text)] = offset
-        for box, text, color, paragraph_key, line_key in lines:
+            runs = []
+            for word_index, (_box, text, color) in enumerate(ordered_words):
+                runs.append((f" {text}" if word_index else text, color, line_font, line_bold[line_key]))
+            bounds = row["bounds"]
+            flow_lines.append((bounds[0], bounds[1], bounds[3], runs))
+        if flow_lines:
             shape_id += 1
-            line_font = min(paragraph_sizes[paragraph_key], line_candidates[line_key])
-            _add_textbox(
-                paragraph, shape_id, box, text, page_width_pt, page_height_pt, px_width, px_height,
-                color, font_size_cap=line_font, baseline_px=line_baselines.get(line_key),
-                is_bold=line_bold.get(line_key, False), x_offset_pt=line_word_offsets.get((line_key, box, text), 0.0),
-            )
+            _add_flow_textbox(paragraph, shape_id, flow_lines, page_width_pt, page_height_pt, px_width, px_height)
 
     output = out_dir / f"{source.stem}-editable.docx"
     document.save(output)

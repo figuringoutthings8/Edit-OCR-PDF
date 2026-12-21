@@ -21,7 +21,7 @@ def fake_ocr_data(text="OCR transcript words"):
     }
 
 
-def test_page_artwork_preserves_logo_watermark_signature_and_footer_with_editable_letterhead_and_date(tmp_path, monkeypatch):
+def test_page_artwork_preserves_letterhead_logo_watermark_signature_and_footer_with_editable_date(tmp_path, monkeypatch):
     raster = Image.new("RGB", (200, 300), "white")
     draw = ImageDraw.Draw(raster)
     draw.rectangle((30, 20, 80, 40), fill="black")
@@ -47,8 +47,8 @@ def test_page_artwork_preserves_logo_watermark_signature_and_footer_with_editabl
 
     cleaned, lines = visual_converter._clean_and_ocr_page(page, "eng", 300)
 
-    assert [text for _, text, _, _, _ in lines] == ["LETTERHEAD", "12/01/2025", "BODYTEXT"]
-    assert min(cleaned.getpixel((40, 30))) > 150  # horizontal letterhead copy is cleaned for editing
+    assert [text for _, text, _, _, _ in lines] == ["12/01/2025", "BODYTEXT"]
+    assert cleaned.getpixel((40, 30)) == (0, 0, 0)  # letterhead remains unchanged
     assert cleaned.getpixel((130, 20)) == (30, 100, 190)  # logo artwork remains unchanged
     assert cleaned.getpixel((40, 280)) == (0, 0, 0)  # footer remains unchanged
     assert cleaned.getpixel((80, 150)) == (170, 170, 170)  # light watermark survives
@@ -58,33 +58,6 @@ def test_page_artwork_preserves_logo_watermark_signature_and_footer_with_editabl
     assert cleaned.getpixel((110, 185)) == (0, 0, 0)  # handwritten signature remains unchanged
     assert min(cleaned.getpixel((45, 150))) > 150  # OCR body glyph is cleaned for editing
     assert min(cleaned.getpixel((110, 40))) > 150  # date above body is cleaned for editing
-
-
-def test_horizontal_letterhead_text_is_editable_without_cleaning_logo_artwork(tmp_path, monkeypatch):
-    image = Image.new("RGB", (200, 200), "white")
-    draw = ImageDraw.Draw(image)
-    draw.rectangle((5, 5, 25, 18), fill="black")  # logo word stays part of the raster artwork
-    draw.rectangle((35, 6, 150, 18), fill="black")  # horizontal title is cleaned for editable OCR
-    page = tmp_path / "letterhead.png"
-    image.save(page)
-    data = {
-        "text": ["Logo", "Hotel", "View", "Nepal", "Body", "Footer"],
-        "conf": ["95"] * 6,
-        "left": [5, 35, 70, 105, 30, 30],
-        "top": [5, 6, 6, 6, 70, 190],
-        "width": [20, 30, 30, 45, 40, 50],
-        "height": [13, 12, 12, 12, 12, 8],
-        "block_num": [1, 1, 1, 1, 2, 3],
-        "par_num": [1, 2, 2, 2, 1, 1],
-        "line_num": [1, 1, 1, 1, 1, 1],
-    }
-    monkeypatch.setattr(converter.pytesseract, "image_to_data", lambda *_args, **_kwargs: data)
-
-    cleaned, lines = visual_converter._clean_and_ocr_page(page, "eng", 300)
-
-    assert [text for _, text, _, _, _ in lines] == ["Hotel", "View", "Nepal", "Body"]
-    assert cleaned.getpixel((10, 10)) == (0, 0, 0)
-    assert min(cleaned.getpixel((40, 10))) > 150
 
 
 def test_ocr_line_layout_fits_sample_text_to_its_detected_width_and_stays_on_page():
@@ -105,6 +78,17 @@ def test_ocr_line_layout_fits_sample_text_to_its_detected_width_and_stays_on_pag
     assert height >= font_size
 
 
+def test_ocr_word_spacing_prevents_adjacent_words_from_colliding():
+    words = [((100, 10, 102, 20), "a"), ((105.4, 10, 150, 20), "commitment")]
+    fitted = [(100, 0, 5.7, 12, 9.5), (105.4, 0, 50, 12, 9.5)]
+    offsets = visual_converter._minimum_word_spacing_offsets(words, fitted, 200)
+    assert offsets[0] == 0
+    assert offsets[1] > 2
+    advance = min(visual_converter._estimated_text_width_em("a") * fitted[0][4], fitted[0][2] - 0.5)
+    gap = fitted[1][0] + offsets[1] - (fitted[0][0] + advance)
+    assert 2.84 <= gap < 3.1
+
+
 def test_ocr_corrects_an_isolated_bar_misread_as_the_pronoun_i():
     prose = [(10, 100, 14, 120, "|"), (20, 100, 60, 120, "highly"), (70, 100, 130, 120, "recommend"), (140, 100, 190, 120, "him")]
     corrected = visual_converter._correct_isolated_vertical_bar(prose)
@@ -112,6 +96,25 @@ def test_ocr_corrects_an_isolated_bar_misread_as_the_pronoun_i():
 
     table = [(10, 100, 14, 120, "|"), (20, 100, 60, 120, "123"), (70, 100, 130, 120, "456")]
     assert visual_converter._correct_isolated_vertical_bar(table)[0][4] == "|"
+
+
+def test_ocr_word_textbox_is_clamped_inside_all_page_edges():
+    x, y, width, height, _font_size = visual_converter.fit_ocr_word_textbox(
+        (900, 128, 1000, 150), "Overflow", 60, 500, 100, 1000, 150, baseline_px=150
+    )
+    assert x >= 0 and y >= 0
+    assert x + width <= 500
+    assert y + height <= 100
+
+
+def test_words_on_the_same_ocr_line_share_a_common_text_baseline():
+    first = visual_converter.fit_ocr_word_textbox(
+        (10, 20, 40, 40), "Tall", 8.5, 300, 300, 300, 300, baseline_px=45
+    )
+    second = visual_converter.fit_ocr_word_textbox(
+        (45, 26, 75, 40), "short", 8.5, 300, 300, 300, 300, baseline_px=45
+    )
+    assert first[1] == pytest.approx(second[1])
 
 
 def test_ocr_line_font_uses_visible_glyph_height_without_legacy_shrink_factor():
@@ -190,14 +193,15 @@ def test_lines_in_the_same_ocr_paragraph_share_a_consistent_font_size(tmp_path, 
     assert len(font_sizes) == 4
     assert len(set(font_sizes)) == 1
     shapes = root.findall(".//v:shape", ns)
-    styles = [shape.get("style") for shape in shapes if shape.get("id", "").startswith("EditableOCRFlow")]
-    assert len(styles) == 1
+    styles = [shape.get("style") for shape in shapes if shape.get("id", "").startswith("EditableOCR")]
+    assert len(styles) == 4
     vml_textboxes = root.findall(".//v:textbox", ns)
-    assert len(vml_textboxes) == 1
-    assert "mso-fit-shape-to-text:t" in vml_textboxes[0].get("style", "")
-    assert len(vml_textboxes[0].findall(".//w:p", ns)) == 2
-    assert all(node.get(f"{{{ns['w']}}}line") is None for node in vml_textboxes[0].findall(".//w:spacing", ns))
-    assert styles[0].startswith("position:absolute;margin-left:0pt;margin-top:0pt;width:144.000pt;height:216.000pt")
+    assert len(vml_textboxes) == 4
+    assert all("mso-fit-shape-to-text:t" in textbox.get("style", "") for textbox in vml_textboxes)
+    assert all(textbox.find(".//w:spacing", ns).get(f"{{{ns['w']}}}line") is None for textbox in vml_textboxes)
+    assert styles[0].startswith("position:absolute;margin-left:19.200pt")
+    assert styles[1].startswith("position:absolute;margin-left:45.600pt")
+    assert styles[2].startswith("position:absolute;margin-left:19.200pt")
 
 
 def test_uppercase_heading_is_bold_as_a_line_without_adding_a_duplicate_underline(tmp_path, monkeypatch):
@@ -218,7 +222,7 @@ def test_uppercase_heading_is_bold_as_a_line_without_adding_a_duplicate_underlin
     with ZipFile(output) as archive:
         root = ET.fromstring(archive.read("word/document.xml"))
     ns = {"w": "http://schemas.openxmlformats.org/wordprocessingml/2006/main"}
-    heading = " ".join(" ".join(node.text or "" for node in root.findall(".//w:t", ns)).split())
+    heading = " ".join(node.text or "" for node in root.findall(".//w:t", ns))
     assert "TO WHOM IT MAY CONCERN" in heading
     assert len(root.findall(".//w:txbxContent//w:b", ns)) == len(words)
     assert root.findall(".//w:txbxContent//w:u", ns) == []

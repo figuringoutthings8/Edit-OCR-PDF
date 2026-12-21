@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { unzipSync } from 'fflate';
-import { cleanOcrGlyphs, fitOcrLineFont, fitParagraphFontCaps, fitPageToWordLimits, makePositionedPdfDocx, pdfViewportPixelsToPoints } from '../src/visualDocx.js';
+import { cleanOcrGlyphs, fitOcrLineFont, fitOcrWordBox, fitParagraphFontCaps, enforceMinimumOcrWordGaps, fitPageToWordLimits, makePositionedPdfDocx, pdfViewportPixelsToPoints } from '../src/visualDocx.js';
 
 const onePixelPng = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/RZsAAAAASUVORK5CYII=', 'base64');
 
@@ -25,6 +25,21 @@ class MockCanvas {
   toBlob(callback) { callback(new Blob([onePixelPng], { type: 'image/png' })); }
 }
 
+test('fits editable OCR words to their source glyph bounds instead of expanding into page margins', () => {
+  const renderScale = 200 / 96;
+  const pageScale = 1;
+  const box = { left: 67.34 * renderScale / 0.75, top: 215.45 * renderScale / 0.75,
+    right: 87.79 * renderScale / 0.75, bottom: 227.22 * renderScale / 0.75, text: 'This' };
+  const fitted = fitOcrWordBox(box, renderScale, pageScale, 592, 826);
+  assert.ok(fitted.fontSize >= 8 && fitted.fontSize <= 9.5);
+  assert.ok(fitted.x + fitted.width <= 592);
+  assert.ok(Math.abs(fitted.x - 67.34) < 0.1);
+  assert.ok(Math.abs(fitted.width - (87.79 - 67.34)) < 0.1);
+  const scaled = fitOcrWordBox(box, renderScale, 0.5, 296, 413);
+  assert.ok(Math.abs(scaled.x - fitted.x * 0.5) < 0.1);
+  assert.ok(Math.abs(scaled.fontSize - fitted.fontSize * 0.5) < 0.1);
+});
+
 test('sizes OCR from visible glyph height instead of shrinking it as if it included line leading', () => {
   const fontSize = fitOcrLineFont([{ left: 0, top: 0, right: 800, bottom: 20, text: 'OK' }], 1);
   assert.ok(Math.abs(fontSize - 15.75) < 1e-9);
@@ -40,12 +55,39 @@ test('slightly increases body font size to match the scanned source text', () =>
   assert.ok(fontSize >= 9.4 && fontSize <= 9.6);
 });
 
+test('adds a word-space when OCR boxes would make adjacent text collide', () => {
+  const words = [
+    { left: 100, right: 102, text: 'a' },
+    { left: 105.4, right: 150, text: 'commitment' },
+  ];
+  const fitted = enforceMinimumOcrWordGaps(words, [
+    { x: 100, y: 0, width: 5.7, height: 12, fontSize: 9.5 },
+    { x: 105.4, y: 0, width: 50, height: 12, fontSize: 9.5 },
+  ], 200);
+  const gap = fitted[1].x - (fitted[0].x + Math.min(0.54 * fitted[0].fontSize, fitted[0].width - 0.5));
+  assert.ok(gap >= 2.85 && gap < 3.1);
+});
+
 test('prevents one tall OCR line from inflating the whole paragraph font size', () => {
   const fitted = fitParagraphFontCaps(
     new Map([[0, 9], [1, 10], [2, 12], [3, 7]]),
     new Map([[0, 'body'], [1, 'body'], [2, 'body'], [3, 'heading']]),
   );
   assert.deepEqual([...fitted], [[0, 9], [1, 10], [2, 10], [3, 7]]);
+});
+
+test('clamps OCR textboxes to all page edges', () => {
+  const fitted = fitOcrWordBox({ left: 600, top: 128, right: 900, bottom: 150, text: 'Overflow' }, 1, 1, 500, 100, 60, 150);
+  assert.ok(fitted.x >= 0 && fitted.y >= 0);
+  assert.ok(fitted.x + fitted.width <= 500);
+  assert.ok(fitted.y + fitted.height <= 100);
+});
+
+test('uses a shared OCR line baseline for mixed-height words', () => {
+  const tall = fitOcrWordBox({ left: 10, top: 20, right: 40, bottom: 40, text: 'Tall' }, 1, 1, 300, 300, 8.5, 45);
+  const short = fitOcrWordBox({ left: 45, top: 26, right: 70, bottom: 40, text: 'short' }, 1, 1, 300, 300, 8.5, 45);
+  assert.equal(tall.fontSize, short.fontSize);
+  assert.equal(tall.y, short.y);
 });
 
 test('converts PDF.js scale-one viewport CSS pixels to physical PDF points', () => {
@@ -64,20 +106,17 @@ test('fits portrait, landscape, and oversized pages uniformly without changing e
   }
 });
 
-test('keeps logo/footer artwork while making horizontal letterhead and body text editable', () => {
+test('keeps header and footer OCR as page artwork while retaining body OCR as editable text', () => {
   const canvas = new MockCanvas(); canvas.width = 100; canvas.height = 100;
   const editable = cleanOcrGlyphs(canvas, [
-    { text: 'Logo', confidence: 99, __visualLineId: 'logo', bbox: { x0: 2, y0: 5, x1: 12, y1: 14 } },
-    { text: 'Hotel', confidence: 99, __visualLineId: 'letterhead', bbox: { x0: 20, y0: 5, x1: 45, y1: 14 } },
-    { text: 'View', confidence: 99, __visualLineId: 'letterhead', bbox: { x0: 48, y0: 5, x1: 72, y1: 14 } },
-    { text: 'Nepal', confidence: 99, __visualLineId: 'letterhead', bbox: { x0: 75, y0: 5, x1: 98, y1: 14 } },
+    { text: 'Letterhead', confidence: 99, bbox: { x0: 10, y0: 5, x1: 60, y1: 14 } },
     { text: '5', confidence: 99, bbox: { x0: 10, y0: 24, x1: 16, y1: 32 } },
     { text: 'January', confidence: 99, bbox: { x0: 18, y0: 24, x1: 44, y1: 32 } },
     { text: '2025', confidence: 99, bbox: { x0: 46, y0: 24, x1: 64, y1: 32 } },
     { text: 'Body text', confidence: 99, bbox: { x0: 10, y0: 35, x1: 60, y1: 44 } },
     { text: 'Footer', confidence: 99, bbox: { x0: 10, y0: 96, x1: 60, y1: 99 } },
   ]);
-  assert.deepEqual(editable.map(word => word.text), ['Hotel', 'View', 'Nepal', '5', 'January', '2025', 'Body text']);
+  assert.deepEqual(editable.map(word => word.text), ['5', 'January', '2025', 'Body text']);
 });
 
 test('prefers Tesseract line membership over ink-box vertical-center clustering', () => {
@@ -113,7 +152,7 @@ test('applies heading bold consistently to every word without adding an underlin
   assert.deepEqual(positioned.map(word => word.bold), [true, true, true, true, true]);
 });
 
-test('groups OCR words by line so their sizes stay consistent when text reflows', () => {
+test('groups OCR words by line for consistent type sizing while preserving line-specific positions', () => {
   const canvas = new MockCanvas(); canvas.width = 400; canvas.height = 400;
   const words = cleanOcrGlyphs(canvas, [
     { text: 'This', confidence: 99, bbox: { x0: 67, y0: 100, x1: 88, y1: 116 } },
@@ -122,10 +161,11 @@ test('groups OCR words by line so their sizes stay consistent when text reflows'
   ]);
   assert.equal(words[0].lineIndex, words[1].lineIndex);
   assert.notEqual(words[0].lineIndex, words[2].lineIndex);
-  const firstLine = words.filter(word => word.lineIndex === words[0].lineIndex);
-  assert.equal(firstLine.length, 2);
-  assert.ok(fitOcrLineFont(firstLine, 0.75) > 0);
-  assert.ok(fitOcrLineFont(words.filter(word => word.lineIndex === words[2].lineIndex), 0.75) > 0);
+  const fittedThis = fitOcrWordBox(words[0], 0.75, 1, 300, 300, 8.5);
+  const fittedIs = fitOcrWordBox(words[1], 0.75, 1, 300, 300, 8.5);
+  assert.equal(fittedThis.fontSize, 8.5);
+  assert.equal(fittedIs.fontSize, 8.5);
+  assert.notEqual(fittedThis.x, fittedIs.x);
 });
 
 test('removes antialiased original glyph pixels to prevent a shadow after OCR text is edited', () => {
@@ -143,7 +183,7 @@ test('removes antialiased original glyph pixels to prevent a shadow after OCR te
   assert.deepEqual(pixelAt(18, 45), [170, 170, 170]);
 });
 
-test('creates a valid page-artwork DOCX with editable flowing OCR paragraphs', async () => {
+test('creates a valid page-artwork DOCX with positioned editable OCR text', async () => {
   let terminated = false;
   const fakePdf = {
     numPages: 1,
@@ -157,10 +197,9 @@ test('creates a valid page-artwork DOCX with editable flowing OCR paragraphs', a
   const worker = {
     async recognize(_canvas, _options, output) {
       assert.equal(output.blocks, true);
-      return { data: { blocks: [{ paragraphs: [{ lines: [
-        { words: [{ text: 'Editable', confidence: 98, bbox: { x0: 80, y0: 600, x1: 220, y1: 640 } }] },
-        { words: [{ text: 'copy', confidence: 98, bbox: { x0: 80, y0: 680, x1: 160, y1: 720 } }] },
-      ] }] }] } };
+      return { data: { blocks: [{ paragraphs: [{ lines: [{ words: [{
+        text: 'Editable', confidence: 98, bbox: { x0: 80, y0: 600, x1: 420, y1: 720 },
+      }] }] }] }] } };
     },
     async terminate() { terminated = true; },
   };
@@ -178,10 +217,6 @@ test('creates a valid page-artwork DOCX with editable flowing OCR paragraphs', a
   assert.match(xml, /<w:txbxContent>/);
   assert.match(xml, /<v:textbox style="mso-fit-shape-to-text:t;">/);
   assert.match(xml, /Editable/);
-  assert.match(xml, /copy/);
-  const textBoxContent = xml.match(/<w:txbxContent>([\s\S]*?)<\/w:txbxContent>/)?.[1] || '';
-  assert.equal((textBoxContent.match(/<w:p>/g) || []).length, 2);
-  assert.equal((xml.match(/<v:shape/g) || []).length, 1);
   assert.match(xml, /<w:pgSz[^>]+w="12240"[^>]+h="15840"/);
   assert.match(xml, /<wp:extent cx="7772400" cy="10058400"\/>/);
 });

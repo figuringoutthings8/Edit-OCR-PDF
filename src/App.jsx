@@ -41,7 +41,7 @@ const toolDescriptions = {
   'text-pdf': 'Turn plain text or Markdown into a PDF.',
   'pdf-image': 'Export every PDF page as a high-resolution JPG.',
   'pdf-png': 'Lossless PNG page renders at 200 DPI; unlike JPG, PNG adds no compression artifacts.',
-  'pdf-visual-docx': 'Convert files into an editable Word copy over the scanned page artwork. Horizontal letterhead copy and body text are OCR-editable and flow when edited; logos, seals, signatures, watermarks, and footer details remain artwork. Font changes can alter the original layout.',
+  'pdf-visual-docx': 'Convert PDFs, Office documents, spreadsheets, presentations, images, and text files into a page-faithful Word copy. Preserve rendered page size, padding, margins, letterhead, logos, watermarks, signatures, and images as artwork; keep the letter body and recognized dates editable with OCR.',
   'pdf-text': 'Rebuild selectable PDF text; if a page is a scan, run local OCR and export editable text. Layout may change.',
   'ocr-pdf': 'Recognize scanned pages and add a hidden, searchable text layer.',
   'ocr-image': 'Read text from an image and edit or export the result.',
@@ -323,7 +323,7 @@ async function convertOnSelfHostedServer({ file, files = [file], tool, baseUrl, 
   }
   onProgress(100);
   const label = tool.id === 'pdf-visual-docx'
-    ? 'Visual Word copy created with reflowable OCR text over the scanned artwork'
+    ? 'Visual Word copy created with positioned editable OCR text over the scanned artwork'
     : `Converted by your self-hosted engine${blob.type === 'application/zip' ? ' (all pages)' : ''}`;
   return { blob, name, label };
 }
@@ -451,7 +451,7 @@ export default function App() {
         case 'pdf-visual-docx': {
           const visualPdf = await visualPdfFromInput(file);
           const blob = await makePositionedPdfDocx(visualPdf, progressCb, { pdfDocument, getOcrWorker });
-          output = { blob, name: outputName(file.name, 'docx'), label: 'Visual Word copy created with reflowable OCR text over page artwork (review OCR; layout may shift when edited)' };
+          output = { blob, name: outputName(file.name, 'docx'), label: 'Visual Word copy created with positioned editable OCR text over the page artwork (review OCR)' };
           break;
         }
         case 'pdf-text': {

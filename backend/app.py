@@ -412,7 +412,7 @@ def pdf_to_editable_docx(source: Path, out_dir: Path, dpi: int, language: str) -
 
 
 def pdf_to_visual_docx(source: Path, out_dir: Path, dpi: int, language: str) -> Path:
-    """Preserve scan artwork under editable OCR lines that can flow as the text is edited."""
+    """Preserve scan artwork and put OCR-recognized, editable Word text back at the same positions."""
     return create_faithful_pdf_docx(source, out_dir, dpi, language, MAX_VISUAL_DOCX_PAGES)
 
 

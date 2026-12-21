@@ -105,7 +105,7 @@ export function fitOcrWordBox(box, renderScale, pageScale, pageWidthPt, pageHeig
 
 const DATE_LINE_RE = /(?:\b\d{1,2}[./-]\d{1,2}[./-]\d{2,4}\b|\b\d{4}[./-]\d{1,2}[./-]\d{1,2}\b|\b(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\b.*\b\d{1,4}\b|\b\d{1,4}\b.*\b(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\b)/i;
 
-export function cleanOcrGlyphs(canvas, words) {
+export function cleanOcrGlyphs(canvas, words, { forceInclude = false } = {}) {
   const context = canvas.getContext('2d', { willReadFrequently: true });
   const { width, height } = canvas;
   const image = context.getImageData(0, 0, width, height);
@@ -174,8 +174,11 @@ export function cleanOcrGlyphs(canvas, words) {
       }
     });
   });
-  // Preserve letterhead, logos, watermarks, signatures, and footer details as raster artwork.
-  const accepted = candidates.filter(word => dateWords.has(word) || (word.bbox.y0 >= height * 0.16 && word.bbox.y1 <= height * 0.94));
+  // By default keep letterhead, logos, watermarks, signatures, and footer details as artwork.
+  // Stationery extraction can force-include only the OCR words the user explicitly marked for removal.
+  const accepted = forceInclude
+    ? candidates
+    : candidates.filter(word => dateWords.has(word) || (word.bbox.y0 >= height * 0.16 && word.bbox.y1 <= height * 0.94));
   const positioned = [];
   for (const word of accepted) {
     const { x0, y0, x1, y1 } = word.bbox;

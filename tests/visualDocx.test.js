@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { unzipSync } from 'fflate';
-import { cleanOcrGlyphs, fitOcrLineFont, fitOcrWordBox, fitParagraphFontCaps, fitPageToWordLimits, makePositionedPdfDocx, pdfViewportPixelsToPoints } from '../src/visualDocx.js';
+import { cleanOcrGlyphs, fitOcrLineFont, fitOcrWordBox, fitParagraphFontCaps, enforceMinimumOcrWordGaps, fitPageToWordLimits, makePositionedPdfDocx, pdfViewportPixelsToPoints } from '../src/visualDocx.js';
 
 const onePixelPng = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/RZsAAAAASUVORK5CYII=', 'base64');
 
@@ -43,6 +43,29 @@ test('fits editable OCR words to their source glyph bounds instead of expanding 
 test('sizes OCR from visible glyph height instead of shrinking it as if it included line leading', () => {
   const fontSize = fitOcrLineFont([{ left: 0, top: 0, right: 800, bottom: 20, text: 'OK' }], 1);
   assert.ok(Math.abs(fontSize - 15.75) < 1e-9);
+});
+
+test('slightly increases body font size to match the scanned source text', () => {
+  const pxPerPtAtRender = (200 / 72);
+  const fontSize = fitOcrLineFont([{
+    left: 0, top: 0, right: 470.94 * pxPerPtAtRender,
+    bottom: 11.77 * pxPerPtAtRender,
+    text: 'This is to certify that Mr. Prabesh Kuikel, worked as a waiter and senior waiter in our company for four',
+  }], 200 / 96);
+  assert.ok(fontSize >= 9.4 && fontSize <= 9.6);
+});
+
+test('adds a word-space when OCR boxes would make adjacent text collide', () => {
+  const words = [
+    { left: 100, right: 102, text: 'a' },
+    { left: 105.4, right: 150, text: 'commitment' },
+  ];
+  const fitted = enforceMinimumOcrWordGaps(words, [
+    { x: 100, y: 0, width: 5.7, height: 12, fontSize: 9.5 },
+    { x: 105.4, y: 0, width: 50, height: 12, fontSize: 9.5 },
+  ], 200);
+  const gap = fitted[1].x - (fitted[0].x + Math.min(0.54 * fitted[0].fontSize, fitted[0].width - 0.5));
+  assert.ok(gap >= 2.85 && gap < 3.1);
 });
 
 test('prevents one tall OCR line from inflating the whole paragraph font size', () => {
@@ -106,6 +129,27 @@ test('prefers Tesseract line membership over ink-box vertical-center clustering'
   assert.equal(words[0].lineIndex, words[1].lineIndex);
   assert.notEqual(words[0].lineIndex, words[2].lineIndex);
   assert.equal(words[0].paragraphIndex, words[2].paragraphIndex);
+});
+
+test('corrects an isolated OCR vertical bar to the pronoun I in prose context', () => {
+  const canvas = new MockCanvas(); canvas.width = 400; canvas.height = 400;
+  const words = ['|', 'highly', 'recommend', 'him'].map((text, index) => ({
+    text, confidence: 99, __visualLineId: 'prose-line', __visualParagraphId: 'prose-paragraph',
+    bbox: { x0: 20 + index * 50, y0: 100, x1: 24 + index * 50, y1: 116 },
+  }));
+  const positioned = cleanOcrGlyphs(canvas, words);
+  assert.equal(positioned[0].text, 'I');
+  assert.deepEqual(positioned.slice(1).map(word => word.text), ['highly', 'recommend', 'him']);
+});
+
+test('applies heading bold consistently to every word without adding an underline', () => {
+  const canvas = new MockCanvas(); canvas.width = 400; canvas.height = 400;
+  const words = ['TO', 'WHOM', 'IT', 'MAY', 'CONCERN'].map((text, index) => ({
+    text, confidence: 99, __visualLineId: 'heading-line', __visualParagraphId: 'heading-paragraph',
+    bbox: { x0: 20 + index * 50, y0: 100, x1: 60 + index * 50, y1: 116 },
+  }));
+  const positioned = cleanOcrGlyphs(canvas, words);
+  assert.deepEqual(positioned.map(word => word.bold), [true, true, true, true, true]);
 });
 
 test('groups OCR words by line for consistent type sizing while preserving line-specific positions', () => {

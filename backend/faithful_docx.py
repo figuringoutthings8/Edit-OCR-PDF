@@ -123,12 +123,36 @@ def fit_ocr_textbox(box, text, page_width_pt, page_height_pt, image_width_px, im
     return x, y, width, height, font_size
 
 
-def fit_ocr_word_textbox(box, text, font_size, page_width_pt, page_height_pt, image_width_px, image_height_px, baseline_px=None):
+def _minimum_word_spacing_offsets(words, fitted, page_width_pt):
+    """Move later word boxes only when estimated glyph advances would visibly collide."""
+    positions = [box[0] for box in fitted]
+    offsets = [0.0] * len(fitted)
+    for index in range(1, len(words)):
+        previous_text = words[index - 1][1].strip()
+        current_text = words[index][1].strip()
+        if not previous_text or not current_text or not previous_text[-1].isalnum() or not current_text[0].isalnum():
+            continue
+        previous_font = fitted[index - 1][4]
+        current_font = fitted[index][4]
+        advance = min(_estimated_text_width_em(previous_text) * previous_font, max(0.0, fitted[index - 1][2] - 0.5))
+        min_gap = min(previous_font, current_font) * 0.3
+        delta = max(0.0, positions[index - 1] + advance + min_gap - positions[index])
+        if not delta:
+            continue
+        available = max(0.0, min(page_width_pt - positions[later] - fitted[later][2] for later in range(index, len(fitted))))
+        shift = min(delta, available)
+        for later in range(index, len(fitted)):
+            positions[later] += shift
+            offsets[later] += shift
+    return offsets
+
+
+def fit_ocr_word_textbox(box, text, font_size, page_width_pt, page_height_pt, image_width_px, image_height_px, baseline_px=None, x_offset_pt=0.0):
     """Place a word at its OCR coordinates without shrinking it to the ink-only word box."""
     x0, y0, x1, y1 = box
     scale_x = page_width_pt / image_width_px
     scale_y = page_height_pt / image_height_px
-    x = min(max(0.0, x0 * scale_x), max(0.0, page_width_pt - 1))
+    x = min(max(0.0, x0 * scale_x + x_offset_pt), max(0.0, page_width_pt - 1))
     y = min(max(0.0, y0 * scale_y), max(0.0, page_height_pt - 1))
     available_width = max(1.0, page_width_pt - x)
     font_size = min(font_size, available_width / _estimated_text_width_em(text), page_height_pt / 1.25)
@@ -144,14 +168,14 @@ def fit_ocr_word_textbox(box, text, font_size, page_width_pt, page_height_pt, im
     return x, y, width, height, font_size
 
 
-def _add_textbox(paragraph, shape_id, box, text, page_width_pt, page_height_pt, image_width_px, image_height_px, color, font_size_cap=None, baseline_px=None, is_bold=False):
+def _add_textbox(paragraph, shape_id, box, text, page_width_pt, page_height_pt, image_width_px, image_height_px, color, font_size_cap=None, baseline_px=None, is_bold=False, x_offset_pt=0.0):
     if font_size_cap is None:
         x, y, width, height, font_size = fit_ocr_textbox(
             box, text, page_width_pt, page_height_pt, image_width_px, image_height_px
         )
     else:
         x, y, width, height, font_size = fit_ocr_word_textbox(
-            box, text, font_size_cap, page_width_pt, page_height_pt, image_width_px, image_height_px, baseline_px
+            box, text, font_size_cap, page_width_pt, page_height_pt, image_width_px, image_height_px, baseline_px, x_offset_pt
         )
     pict = OxmlElement("w:pict")
     shape_type = etree.SubElement(pict, etree.QName(VML_NS, "shapetype"), id="_x0000_t202", coordsize="21600,21600")
@@ -209,6 +233,19 @@ def _add_textbox(paragraph, shape_id, box, text, page_width_pt, page_height_pt, 
     paragraph._p.append(shape_run)
 
 
+def _correct_isolated_vertical_bar(words):
+    """Correct a common OCR glyph error when a lone bar begins a prose line as the pronoun I."""
+    if len(words) < 3 or words[0][4].strip() != "|":
+        return words
+    next_word = words[1][4].strip()
+    alpha_word_count = sum(any(char.isalpha() for char in item[4]) for item in words)
+    bar_width = max(0, words[0][2] - words[0][0])
+    bar_height = max(1, words[0][3] - words[0][1])
+    if next_word and next_word[0].islower() and alpha_word_count >= 3 and bar_width <= bar_height * 0.5:
+        words[0] = (*words[0][:4], "I")
+    return words
+
+
 def _clean_and_ocr_page(image_path: Path, language: str, dpi: int):
     rgb = np.asarray(Image.open(image_path).convert("RGB"))
     height, width = rgb.shape[:2]
@@ -241,6 +278,7 @@ def _clean_and_ocr_page(image_path: Path, language: str, dpi: int):
     word_boxes = []
     for key, words in line_words.items():
         words.sort(key=lambda item: item[0])
+        words = _correct_isolated_vertical_bar(words)
         text = " ".join(word[4] for word in words).strip()
         x0 = min(word[0] for word in words); y0 = min(word[1] for word in words)
         x1 = max(word[2] for word in words); y1 = max(word[3] for word in words)
@@ -370,13 +408,27 @@ def pdf_to_faithful_docx(
             paragraph_candidates.setdefault(row["paragraph"], []).append(candidate)
         paragraph_sizes = {key: float(np.median(sizes)) for key, sizes in paragraph_candidates.items()}
         line_baselines = {key: float(np.median(row["baselines"])) for key, row in ocr_lines.items() if row["baselines"]}
+        line_word_offsets = {}
+        for line_key, row in ocr_lines.items():
+            line_font = min(paragraph_sizes[row["paragraph"]], line_candidates[line_key])
+            ordered_words = sorted(row["words"], key=lambda item: item[0][0])
+            fitted_words = [
+                fit_ocr_word_textbox(
+                    box, text, line_font, page_width_pt, page_height_pt, px_width, px_height,
+                    line_baselines.get(line_key),
+                )
+                for box, text in ordered_words
+            ]
+            offsets = _minimum_word_spacing_offsets(ordered_words, fitted_words, page_width_pt)
+            for (box, text), offset in zip(ordered_words, offsets):
+                line_word_offsets[(line_key, box, text)] = offset
         for box, text, color, paragraph_key, line_key in lines:
             shape_id += 1
             line_font = min(paragraph_sizes[paragraph_key], line_candidates[line_key])
             _add_textbox(
                 paragraph, shape_id, box, text, page_width_pt, page_height_pt, px_width, px_height,
                 color, font_size_cap=line_font, baseline_px=line_baselines.get(line_key),
-                is_bold=line_bold.get(line_key, False),
+                is_bold=line_bold.get(line_key, False), x_offset_pt=line_word_offsets.get((line_key, box, text), 0.0),
             )
 
     output = out_dir / f"{source.stem}-editable.docx"

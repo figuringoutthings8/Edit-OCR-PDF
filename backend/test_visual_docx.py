@@ -78,6 +78,26 @@ def test_ocr_line_layout_fits_sample_text_to_its_detected_width_and_stays_on_pag
     assert height >= font_size
 
 
+def test_ocr_word_spacing_prevents_adjacent_words_from_colliding():
+    words = [((100, 10, 102, 20), "a"), ((105.4, 10, 150, 20), "commitment")]
+    fitted = [(100, 0, 5.7, 12, 9.5), (105.4, 0, 50, 12, 9.5)]
+    offsets = visual_converter._minimum_word_spacing_offsets(words, fitted, 200)
+    assert offsets[0] == 0
+    assert offsets[1] > 2
+    advance = min(visual_converter._estimated_text_width_em("a") * fitted[0][4], fitted[0][2] - 0.5)
+    gap = fitted[1][0] + offsets[1] - (fitted[0][0] + advance)
+    assert 2.84 <= gap < 3.1
+
+
+def test_ocr_corrects_an_isolated_bar_misread_as_the_pronoun_i():
+    prose = [(10, 100, 14, 120, "|"), (20, 100, 60, 120, "highly"), (70, 100, 130, 120, "recommend"), (140, 100, 190, 120, "him")]
+    corrected = visual_converter._correct_isolated_vertical_bar(prose)
+    assert corrected[0][4] == "I"
+
+    table = [(10, 100, 14, 120, "|"), (20, 100, 60, 120, "123"), (70, 100, 130, 120, "456")]
+    assert visual_converter._correct_isolated_vertical_bar(table)[0][4] == "|"
+
+
 def test_ocr_word_textbox_is_clamped_inside_all_page_edges():
     x, y, width, height, _font_size = visual_converter.fit_ocr_word_textbox(
         (900, 128, 1000, 150), "Overflow", 60, 500, 100, 1000, 150, baseline_px=150

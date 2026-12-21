@@ -44,6 +44,28 @@ export function fitOcrLineFont(words, renderScale) {
   return Math.max(0.5, Math.min(24, heightPt * 1.05, widthPt / estimatedTextWidthEm(text) * 1.0));
 }
 
+export function enforceMinimumOcrWordGaps(words, fittedWords, pageWidthPt) {
+  const fitted = fittedWords.map(box => ({ ...box }));
+  const order = words.map((word, index) => index).sort((a, b) => words[a].left - words[b].left);
+  for (let position = 1; position < order.length; position++) {
+    const previousIndex = order[position - 1];
+    const currentIndex = order[position];
+    const previousWord = words[previousIndex];
+    const currentWord = words[currentIndex];
+    if (!/[\p{L}\p{N}]/u.test(previousWord.text) || !/^[\p{L}\p{N}]/u.test(currentWord.text)) continue;
+    const previous = fitted[previousIndex];
+    const current = fitted[currentIndex];
+    const advance = Math.min(estimatedTextWidthEm(previousWord.text) * previous.fontSize, Math.max(0, previous.width - 0.5));
+    const minimumGap = Math.min(previous.fontSize, current.fontSize) * 0.3;
+    const delta = Math.max(0, previous.x + advance + minimumGap - current.x);
+    if (!delta) continue;
+    const available = Math.max(0, Math.min(...order.slice(position).map(index => pageWidthPt - fitted[index].x - fitted[index].width)));
+    const shift = Math.min(delta, available);
+    for (const index of order.slice(position)) fitted[index].x += shift;
+  }
+  return fitted;
+}
+
 export function fitParagraphFontCaps(lineFontCaps, paragraphByLine) {
   const sizesByParagraph = new Map();
   for (const [lineIndex, fontSize] of lineFontCaps) {
@@ -57,6 +79,28 @@ export function fitParagraphFontCaps(lineFontCaps, paragraphByLine) {
     const paragraphIndex = paragraphByLine.get(lineIndex) ?? `line-${lineIndex}`;
     return [lineIndex, Math.min(fontSize, paragraphCaps.get(paragraphIndex))];
   }));
+}
+
+export function fitOcrWordBox(box, renderScale, pageScale, pageWidthPt, pageHeightPt, lineFontSizeCap = null, baselineY = null) {
+  const x = Math.min(Math.max(0, pdfViewportPixelsToPoints(box.left / renderScale) * pageScale), Math.max(0, pageWidthPt - 1));
+  let y = Math.min(Math.max(0, pdfViewportPixelsToPoints(box.top / renderScale) * pageScale), Math.max(0, pageHeightPt - 1));
+  const sourceWidth = Math.max(1, pdfViewportPixelsToPoints((box.right - box.left) / renderScale));
+  const sourceHeight = Math.max(1, pdfViewportPixelsToPoints((box.bottom - box.top) / renderScale));
+  const fontLimit = lineFontSizeCap == null
+    ? Math.min(sourceHeight * 0.76, sourceWidth / estimatedTextWidthEm(box.text) * 1.0)
+    : lineFontSizeCap;
+  const fontSize = Math.max(0.5, Math.min(Math.min(24, fontLimit) * pageScale, pageHeightPt / 1.4));
+  if (Number.isFinite(baselineY)) {
+    const baselinePt = pdfViewportPixelsToPoints(baselineY / renderScale) * pageScale;
+    // Anchor every word on a Tesseract row to the same baseline rather than aligning
+    // mixed-case words by their differing ink-box tops.
+    y = Math.min(Math.max(0, baselinePt - fontSize * 0.82), Math.max(0, pageHeightPt - 1));
+  }
+  const naturalTextWidth = estimatedTextWidthEm(box.text) * fontSize + 0.5 * pageScale;
+  const width = Math.max(1, Math.min(pageWidthPt - x, Math.max(sourceWidth * pageScale, naturalTextWidth)));
+  const height = Math.min(pageHeightPt, Math.max(sourceHeight * pageScale + 2 * pageScale, fontSize * 1.4));
+  y = Math.min(y, Math.max(0, pageHeightPt - height));
+  return { x, y, width, height, fontSize };
 }
 
 const DATE_LINE_RE = /(?:\b\d{1,2}[./-]\d{1,2}[./-]\d{2,4}\b|\b\d{4}[./-]\d{1,2}[./-]\d{1,2}\b|\b(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\b.*\b\d{1,4}\b|\b\d{1,4}\b.*\b(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\b)/i;
@@ -110,14 +154,6 @@ export function cleanOcrGlyphs(canvas, words) {
     row.isBold = text.length >= 6 && text.toUpperCase() === text && /\p{L}/u.test(text);
   });
   const dateWords = new Set(rows.filter(row => DATE_LINE_RE.test(row.words.map(word => word.__visualText ?? word.text).join(' '))).flatMap(row => row.words));
-  // Expose horizontally set letterhead copy for editing, while leaving the left-side logo art rasterized.
-  const letterheadWords = new Set(rows.filter(row => {
-    const left = Math.min(...row.words.map(word => word.bbox.x0));
-    const top = Math.min(...row.words.map(word => word.bbox.y0));
-    const right = Math.max(...row.words.map(word => word.bbox.x1));
-    const bottom = Math.max(...row.words.map(word => word.bbox.y1));
-    return bottom <= height * 0.16 && left >= width * 0.14 && right - left >= width * 0.08;
-  }).flatMap(row => row.words));
   const lineIndexByWord = new Map();
   const paragraphIndexByWord = new Map();
   const paragraphIndices = new Map();
@@ -138,8 +174,8 @@ export function cleanOcrGlyphs(canvas, words) {
       }
     });
   });
-  // Keep logos, watermarks, signatures, and footer artwork rasterized; make horizontal letterhead copy and body text editable.
-  const accepted = candidates.filter(word => dateWords.has(word) || letterheadWords.has(word) || (word.bbox.y0 >= height * 0.16 && word.bbox.y1 <= height * 0.94));
+  // Preserve letterhead, logos, watermarks, signatures, and footer details as raster artwork.
+  const accepted = candidates.filter(word => dateWords.has(word) || (word.bbox.y0 >= height * 0.16 && word.bbox.y1 <= height * 0.94));
   const positioned = [];
   for (const word of accepted) {
     const { x0, y0, x1, y1 } = word.bbox;
@@ -265,32 +301,12 @@ export async function makePositionedPdfDocx(file, onProgress, {
       ]));
       const paragraphByLine = new Map([...wordsByLine].map(([lineIndex, words]) => [lineIndex, words[0].paragraphIndex]));
       const paragraphAdjustedFontCaps = fitParagraphFontCaps(lineFontCaps, paragraphByLine);
-      const flowLines = [...wordsByLine].map(([lineIndex, words]) => {
-        const orderedWords = [...words].sort((a, b) => a.left - b.left);
-        return {
-          lineIndex, words: orderedWords,
-          left: Math.min(...orderedWords.map(word => word.left)),
-          top: Math.min(...orderedWords.map(word => word.top)),
-          bottom: Math.max(...orderedWords.map(word => word.bottom)),
-        };
-      }).sort((a, b) => a.top - b.top || a.left - b.left);
-      let previousBottom = 0;
-      const flowParagraphs = flowLines.map(line => {
-        const gapPt = pdfViewportPixelsToPoints(Math.max(0, line.top - previousBottom) / scale) * pageScale;
-        const leftPt = pdfViewportPixelsToPoints(line.left / scale) * pageScale;
-        previousBottom = Math.max(previousBottom, line.bottom);
-        const fontSize = paragraphAdjustedFontCaps.get(line.lineIndex);
-        return new Paragraph({
-          indent: { left: Math.round(leftPt * 20) },
-          spacing: { before: Math.round(gapPt * 20), after: 0 },
-          children: line.words.flatMap((box, wordIndex) => [
-            ...(wordIndex ? [new TextRun({ text: ' ' })] : []),
-            new TextRun({
-              text: box.text, font: 'Arial', size: Math.round(fontSize * 2), color: box.color, bold: box.bold,
-            }),
-          ]),
-        });
-      });
+      const fittedByBox = new Map();
+      for (const [lineIndex, words] of wordsByLine) {
+        const fitted = words.map(box => fitOcrWordBox(box, scale, pageScale, pageWidthPt, pageHeightPt, paragraphAdjustedFontCaps.get(lineIndex), box.baselineY));
+        const spaced = enforceMinimumOcrWordGaps(words, fitted, pageWidthPt);
+        words.forEach((box, wordIndex) => fittedByBox.set(box, spaced[wordIndex]));
+      }
       const children = [new ImageRun({
         data: imageBytes, type: 'png', transformation: { width: pageWidthPt * 96 / 72, height: pageHeightPt * 96 / 72 },
         floating: {
@@ -300,16 +316,21 @@ export async function makePositionedPdfDocx(file, onProgress, {
           wrap: { type: TextWrappingType.NONE }, margins: { left: 0, right: 0, top: 0, bottom: 0 },
         },
       })];
-      if (flowParagraphs.length) children.push(new Textbox({
-        style: {
-          position: 'absolute', left: '0pt', top: '0pt',
-          width: `${pageWidthPt.toFixed(2)}pt`, height: `${pageHeightPt.toFixed(2)}pt`,
-          positionHorizontal: 'absolute', positionHorizontalRelative: 'page',
-          positionVertical: 'absolute', positionVerticalRelative: 'page',
-          wrapStyle: 'none', zIndex: 10,
-        },
-        children: flowParagraphs,
-      }));
+      boxes.forEach((box, boxIndex) => {
+        const fitted = fittedByBox.get(box);
+        children.push(new Textbox({
+          style: {
+            position: 'absolute', left: `${fitted.x.toFixed(2)}pt`, top: `${fitted.y.toFixed(2)}pt`,
+            width: `${fitted.width.toFixed(2)}pt`, height: `${fitted.height.toFixed(2)}pt`,
+            positionHorizontal: 'absolute', positionHorizontalRelative: 'page',
+            positionVertical: 'absolute', positionVerticalRelative: 'page',
+            wrapStyle: 'none', zIndex: 10 + boxIndex,
+          },
+          children: [new Paragraph({ children: [new TextRun({
+            text: box.text, font: 'Arial', size: Math.round(fitted.fontSize * 2), color: box.color, bold: box.bold,
+          })], spacing: { before: 0, after: 0 } })],
+        }));
+      });
       sections.push({
         properties: { page: {
           size: { width: Math.round(pageWidthPt * 20), height: Math.round(pageHeightPt * 20) },

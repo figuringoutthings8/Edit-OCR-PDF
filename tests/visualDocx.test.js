@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { unzipSync } from 'fflate';
-import { cleanOcrGlyphs, fitOcrWordBox, fitPageToWordLimits, makePositionedPdfDocx, pdfViewportPixelsToPoints } from '../src/visualDocx.js';
+import { cleanOcrGlyphs, fitOcrLineFont, fitOcrWordBox, fitParagraphFontCaps, fitPageToWordLimits, makePositionedPdfDocx, pdfViewportPixelsToPoints } from '../src/visualDocx.js';
 
 const onePixelPng = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/RZsAAAAASUVORK5CYII=', 'base64');
 
@@ -40,6 +40,33 @@ test('fits editable OCR words to their source glyph bounds instead of expanding 
   assert.ok(Math.abs(scaled.fontSize - fitted.fontSize * 0.5) < 0.1);
 });
 
+test('sizes OCR from visible glyph height instead of shrinking it as if it included line leading', () => {
+  const fontSize = fitOcrLineFont([{ left: 0, top: 0, right: 800, bottom: 20, text: 'OK' }], 1);
+  assert.ok(Math.abs(fontSize - 15.75) < 1e-9);
+});
+
+test('prevents one tall OCR line from inflating the whole paragraph font size', () => {
+  const fitted = fitParagraphFontCaps(
+    new Map([[0, 9], [1, 10], [2, 12], [3, 7]]),
+    new Map([[0, 'body'], [1, 'body'], [2, 'body'], [3, 'heading']]),
+  );
+  assert.deepEqual([...fitted], [[0, 9], [1, 10], [2, 10], [3, 7]]);
+});
+
+test('clamps OCR textboxes to all page edges', () => {
+  const fitted = fitOcrWordBox({ left: 600, top: 128, right: 900, bottom: 150, text: 'Overflow' }, 1, 1, 500, 100, 60, 150);
+  assert.ok(fitted.x >= 0 && fitted.y >= 0);
+  assert.ok(fitted.x + fitted.width <= 500);
+  assert.ok(fitted.y + fitted.height <= 100);
+});
+
+test('uses a shared OCR line baseline for mixed-height words', () => {
+  const tall = fitOcrWordBox({ left: 10, top: 20, right: 40, bottom: 40, text: 'Tall' }, 1, 1, 300, 300, 8.5, 45);
+  const short = fitOcrWordBox({ left: 45, top: 26, right: 70, bottom: 40, text: 'short' }, 1, 1, 300, 300, 8.5, 45);
+  assert.equal(tall.fontSize, short.fontSize);
+  assert.equal(tall.y, short.y);
+});
+
 test('converts PDF.js scale-one viewport CSS pixels to physical PDF points', () => {
   assert.equal(pdfViewportPixelsToPoints(96), 72);
   assert.equal(pdfViewportPixelsToPoints(816), 612);
@@ -67,6 +94,18 @@ test('keeps header and footer OCR as page artwork while retaining body OCR as ed
     { text: 'Footer', confidence: 99, bbox: { x0: 10, y0: 96, x1: 60, y1: 99 } },
   ]);
   assert.deepEqual(editable.map(word => word.text), ['5', 'January', '2025', 'Body text']);
+});
+
+test('prefers Tesseract line membership over ink-box vertical-center clustering', () => {
+  const canvas = new MockCanvas(); canvas.width = 400; canvas.height = 400;
+  const words = cleanOcrGlyphs(canvas, [
+    { text: 'Tall', confidence: 99, __visualLineId: 'block:para:line1', __visualParagraphId: 'block:para', bbox: { x0: 67, y0: 100, x1: 91, y1: 118 } },
+    { text: 'letters', confidence: 99, __visualLineId: 'block:para:line1', __visualParagraphId: 'block:para', bbox: { x0: 96, y0: 106, x1: 132, y1: 116 } },
+    { text: 'Next', confidence: 99, __visualLineId: 'block:para:line2', __visualParagraphId: 'block:para', bbox: { x0: 67, y0: 140, x1: 95, y1: 156 } },
+  ]);
+  assert.equal(words[0].lineIndex, words[1].lineIndex);
+  assert.notEqual(words[0].lineIndex, words[2].lineIndex);
+  assert.equal(words[0].paragraphIndex, words[2].paragraphIndex);
 });
 
 test('groups OCR words by line for consistent type sizing while preserving line-specific positions', () => {

@@ -78,6 +78,32 @@ def test_ocr_line_layout_fits_sample_text_to_its_detected_width_and_stays_on_pag
     assert height >= font_size
 
 
+def test_ocr_word_textbox_is_clamped_inside_all_page_edges():
+    x, y, width, height, _font_size = visual_converter.fit_ocr_word_textbox(
+        (900, 128, 1000, 150), "Overflow", 60, 500, 100, 1000, 150, baseline_px=150
+    )
+    assert x >= 0 and y >= 0
+    assert x + width <= 500
+    assert y + height <= 100
+
+
+def test_words_on_the_same_ocr_line_share_a_common_text_baseline():
+    first = visual_converter.fit_ocr_word_textbox(
+        (10, 20, 40, 40), "Tall", 8.5, 300, 300, 300, 300, baseline_px=45
+    )
+    second = visual_converter.fit_ocr_word_textbox(
+        (45, 26, 75, 40), "short", 8.5, 300, 300, 300, 300, baseline_px=45
+    )
+    assert first[1] == pytest.approx(second[1])
+
+
+def test_ocr_line_font_uses_visible_glyph_height_without_legacy_shrink_factor():
+    _x, _y, _width, _height, font_size = visual_converter.fit_ocr_textbox(
+        (10, 10, 900, 20), "OK", 1000, 1000, 1000, 1000
+    )
+    assert font_size == pytest.approx(10.5)
+
+
 def test_page_fit_preserves_edge_padding_proportions_for_mixed_source_dimensions():
     cases = [(600, 800), (1200, 500), (2200, 1000), (1000, 2500)]
     fitted = [visual_converter.fit_page_to_word_limits(width, height) for width, height in cases]

@@ -106,22 +106,24 @@ def fit_ocr_textbox(box, text, page_width_pt, page_height_pt, image_width_px, im
     glyph_height_pt = max(1.0, (bottom_px - y_px) * scale_y)
     measured_width_pt = max(1.0, (right_px - x_px) * scale_x)
     available_width_pt = max(1.0, min(measured_width_pt, page_width_pt - x))
-    # OCR word boxes include ascenders/descenders and line leading; the text em is about 76% of
-    # that measured height. Also constrain by actual line width so long OCR strings never run off-page.
-    height_limit = glyph_height_pt * 0.76
+    # Tesseract boxes bound visible glyphs rather than a full em box. Treating their height as
+    # line leading and multiplying by 0.76 undersized ordinary body text; allow a modest em-height
+    # correction while keeping the independently measured line-width cap as a safety limit.
+    height_limit = glyph_height_pt * 1.05
     width_limit = available_width_pt / _estimated_text_width_em(text) * 0.96
     caps = [24.0, width_limit]
     if font_size_cap is None:
         caps.append(height_limit)
     else:
         caps.append(font_size_cap)
-    font_size = max(0.5, min(caps))
+    font_size = max(0.5, min([*caps, page_height_pt / 1.25]))
     width = available_width_pt
-    height = max(font_size * 1.25, glyph_height_pt + 1)
+    height = min(page_height_pt, max(font_size * 1.25, glyph_height_pt + 1))
+    y = min(y, max(0.0, page_height_pt - height))
     return x, y, width, height, font_size
 
 
-def fit_ocr_word_textbox(box, text, font_size, page_width_pt, page_height_pt, image_width_px, image_height_px):
+def fit_ocr_word_textbox(box, text, font_size, page_width_pt, page_height_pt, image_width_px, image_height_px, baseline_px=None):
     """Place a word at its OCR coordinates without shrinking it to the ink-only word box."""
     x0, y0, x1, y1 = box
     scale_x = page_width_pt / image_width_px
@@ -129,23 +131,27 @@ def fit_ocr_word_textbox(box, text, font_size, page_width_pt, page_height_pt, im
     x = min(max(0.0, x0 * scale_x), max(0.0, page_width_pt - 1))
     y = min(max(0.0, y0 * scale_y), max(0.0, page_height_pt - 1))
     available_width = max(1.0, page_width_pt - x)
-    font_size = min(font_size, available_width / _estimated_text_width_em(text))
+    font_size = min(font_size, available_width / _estimated_text_width_em(text), page_height_pt / 1.25)
+    if baseline_px is not None:
+        # Use the row's shared baseline instead of the varying top edge of each word's ink box.
+        y = min(max(0.0, baseline_px * scale_y - font_size * 0.82), max(0.0, page_height_pt - 1))
     ink_width = max(1.0, (x1 - x0) * scale_x)
     text_width = _estimated_text_width_em(text) * font_size + 0.5
     width = min(available_width, max(ink_width + 0.5, text_width))
     glyph_height = max(1.0, (y1 - y0) * scale_y)
-    height = max(glyph_height + 1.0, font_size * 1.25)
+    height = min(page_height_pt, max(glyph_height + 1.0, font_size * 1.25))
+    y = min(y, max(0.0, page_height_pt - height))
     return x, y, width, height, font_size
 
 
-def _add_textbox(paragraph, shape_id, box, text, page_width_pt, page_height_pt, image_width_px, image_height_px, color, font_size_cap=None):
+def _add_textbox(paragraph, shape_id, box, text, page_width_pt, page_height_pt, image_width_px, image_height_px, color, font_size_cap=None, baseline_px=None):
     if font_size_cap is None:
         x, y, width, height, font_size = fit_ocr_textbox(
             box, text, page_width_pt, page_height_pt, image_width_px, image_height_px
         )
     else:
         x, y, width, height, font_size = fit_ocr_word_textbox(
-            box, text, font_size_cap, page_width_pt, page_height_pt, image_width_px, image_height_px
+            box, text, font_size_cap, page_width_pt, page_height_pt, image_width_px, image_height_px, baseline_px
         )
     is_heading = len(text) >= 7 and text.upper() == text and any(ch.isalpha() for ch in text)
 
@@ -349,8 +355,9 @@ def pdf_to_faithful_docx(
         page_height_pt = page_height.pt
         ocr_lines = {}
         for box, text, _color, paragraph_key, line_key in lines:
-            row = ocr_lines.setdefault(line_key, {"paragraph": paragraph_key, "words": [], "bounds": [px_width, px_height, 0, 0]})
+            row = ocr_lines.setdefault(line_key, {"paragraph": paragraph_key, "words": [], "bounds": [px_width, px_height, 0, 0], "baselines": []})
             row["words"].append((box, text))
+            row["baselines"].append(box[3])
             row["bounds"][0] = min(row["bounds"][0], box[0])
             row["bounds"][1] = min(row["bounds"][1], box[1])
             row["bounds"][2] = max(row["bounds"][2], box[2])
@@ -365,12 +372,13 @@ def pdf_to_faithful_docx(
             line_candidates[line_key] = candidate
             paragraph_candidates.setdefault(row["paragraph"], []).append(candidate)
         paragraph_sizes = {key: float(np.median(sizes)) for key, sizes in paragraph_candidates.items()}
+        line_baselines = {key: float(np.median(row["baselines"])) for key, row in ocr_lines.items() if row["baselines"]}
         for box, text, color, paragraph_key, line_key in lines:
             shape_id += 1
             line_font = min(paragraph_sizes[paragraph_key], line_candidates[line_key])
             _add_textbox(
                 paragraph, shape_id, box, text, page_width_pt, page_height_pt, px_width, px_height,
-                color, font_size_cap=line_font,
+                color, font_size_cap=line_font, baseline_px=line_baselines.get(line_key),
             )
 
     output = out_dir / f"{source.stem}-editable.docx"

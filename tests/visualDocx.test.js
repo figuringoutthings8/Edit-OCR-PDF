@@ -215,6 +215,7 @@ test('creates a valid page-artwork DOCX with positioned editable OCR text', asyn
   const xml = new TextDecoder().decode(archive['word/document.xml']);
   assert.match(xml, /<wp:anchor/);
   assert.match(xml, /<w:txbxContent>/);
+  assert.match(xml, /<v:textbox style="mso-fit-shape-to-text:t;">/);
   assert.match(xml, /Editable/);
   assert.match(xml, /<w:pgSz[^>]+w="12240"[^>]+h="15840"/);
   assert.match(xml, /<wp:extent cx="7772400" cy="10058400"\/>/);

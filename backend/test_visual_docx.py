@@ -195,6 +195,10 @@ def test_lines_in_the_same_ocr_paragraph_share_a_consistent_font_size(tmp_path, 
     shapes = root.findall(".//v:shape", ns)
     styles = [shape.get("style") for shape in shapes if shape.get("id", "").startswith("EditableOCR")]
     assert len(styles) == 4
+    vml_textboxes = root.findall(".//v:textbox", ns)
+    assert len(vml_textboxes) == 4
+    assert all("mso-fit-shape-to-text:t" in textbox.get("style", "") for textbox in vml_textboxes)
+    assert all(textbox.find(".//w:spacing", ns).get(f"{{{ns['w']}}}line") is None for textbox in vml_textboxes)
     assert styles[0].startswith("position:absolute;margin-left:19.200pt")
     assert styles[1].startswith("position:absolute;margin-left:45.600pt")
     assert styles[2].startswith("position:absolute;margin-left:19.200pt")

@@ -189,15 +189,15 @@ def _add_textbox(paragraph, shape_id, box, text, page_width_pt, page_height_pt, 
         f"position:absolute;margin-left:{x:.3f}pt;margin-top:{y:.3f}pt;width:{width:.3f}pt;height:{height:.3f}pt;"
         f"z-index:{shape_id + 10};mso-position-horizontal-relative:page;mso-position-vertical-relative:page;mso-wrap-style:none"
     ))
-    textbox = etree.SubElement(shape, etree.QName(VML_NS, "textbox"), inset="0,0,0,0")
+    # Let Word grow the shape when users enlarge the font instead of clipping glyphs to OCR-sized bounds.
+    textbox = etree.SubElement(shape, etree.QName(VML_NS, "textbox"), inset="0,0,0,0", style="mso-fit-shape-to-text:t;")
     contents = etree.SubElement(textbox, qn("w:txbxContent"))
     p = OxmlElement("w:p")
     ppr = OxmlElement("w:pPr")
     spacing = OxmlElement("w:spacing")
     spacing.set(qn("w:before"), "0")
     spacing.set(qn("w:after"), "0")
-    spacing.set(qn("w:line"), str(round(font_size * 1.22 * 20)))
-    spacing.set(qn("w:lineRule"), "exact")
+    # Leave line spacing automatic; exact OCR-derived leading would clip text after font-size edits.
     ppr.append(spacing)
     justification = OxmlElement("w:jc")
     justification.set(qn("w:val"), "left")

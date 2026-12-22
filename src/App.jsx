@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { flattenOcrWords } from './ocrWords.js';
 import { makePositionedPdfDocx } from './visualDocx.js';
+import { isConversionServerLimitError } from './serverErrors.js';
 import {
   ArrowDownToLine, ArrowLeftRight, ArrowRight, BadgeCheck, BookOpenText, Check,
   ChevronDown, CircleHelp, CloudOff, FileImage, FileInput, FileOutput,
@@ -304,7 +305,9 @@ async function convertOnSelfHostedServer({ file, files = [file], tool, baseUrl, 
   if (!response.ok) {
     let detail = `Self-hosted converter returned ${response.status}.`;
     try { detail = (await response.json()).detail || detail; } catch { /* retain status */ }
-    throw new Error(detail);
+    const conversionError = new Error(detail);
+    if (target === 'visual-docx' && isConversionServerLimitError(detail)) conversionError.code = 'SERVER_TIMEOUT';
+    throw conversionError;
   }
   onProgress(88);
   const blob = await response.blob();
@@ -334,6 +337,7 @@ export default function App() {
   const [batchFiles, setBatchFiles] = useState([]);
   const [dragging, setDragging] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [localFallback, setLocalFallback] = useState(false);
   const [progress, setProgress] = useState(0);
   const [result, setResult] = useState(null);
   const [error, setError] = useState('');
@@ -404,7 +408,7 @@ export default function App() {
   };
   const run = useCallback(async () => {
     if (!file || busy) return;
-    setBusy(true); setError(''); setResult(null); setProgress(0);
+    setBusy(true); setLocalFallback(false); setError(''); setResult(null); setProgress(0);
     const progressCb = n => setProgress(Math.max(0, Math.min(100, n)));
     try {
       let output;
@@ -415,10 +419,16 @@ export default function App() {
           // If the server is unreachable or times out, build the same artwork-preserving DOCX in-browser.
           // Do not hide HTTP/conversion errors such as unsupported files or server page limits.
           if (!canRunVisualLocally(serverError)) throw serverError;
+          setLocalFallback(true);
           console.warn('Visual DOCX server connection failed; creating a supported input locally in this browser.', serverError);
           const visualPdf = await visualPdfFromInput(file);
           const blob = await makePositionedPdfDocx(visualPdf, progressCb, { pdfDocument, getOcrWorker });
-          output = { blob, name: outputName(file.name, 'docx'), label: 'Created locally in this browser after the conversion server could not be reached' };
+          output = {
+            blob, name: outputName(file.name, 'docx'),
+            label: serverError.code === 'SERVER_TIMEOUT'
+              ? 'Created locally in this browser after the server conversion limit was reached'
+              : 'Created locally in this browser after the conversion server could not be reached',
+          };
         }
       } else if (engineMode === 'server') {
         output = await convertOnSelfHostedServer({ file, files: batchFiles, tool: activeTool, baseUrl: engineBase, apiKey, onProgress: progressCb, setOcrText });
@@ -535,7 +545,7 @@ export default function App() {
               <input ref={inputRef} type="file" accept={activeTool.id === 'word-pdf' && engineMode === 'browser' ? '.docx' : activeTool.id === 'pdf-visual-docx' && engineMode === 'browser' ? '.pdf,.png,.jpg,.jpeg,.webp,.tif,.tiff,.bmp,.txt,.md' : activeTool.accepts} multiple={activeTool.id === 'image-pdf'} hidden onChange={e => { acceptFiles(e.target.files); e.target.value = ''; }}/><div className="upload-orbit"><Upload size={22}/><span className="orbit-plus">+</span></div><h3>Drop your file here</h3><p>or <button className="browse-link" onClick={e => { e.stopPropagation(); inputRef.current?.click(); }}>browse files</button> from your device</p><span className="file-limit">{activeTool.id === 'word-pdf' && engineMode === 'browser' ? 'DOCX only in browser mode' : activeTool.id === 'pdf-visual-docx' && engineMode === 'browser' ? 'PDF, images, TXT, MD · Office files need server' : activeTool.formats} <i>·</i> UP TO {engineMode === 'server' ? (serverCapabilities?.max_upload_mb || 10) : 80} MB{activeTool.id === 'image-pdf' ? ` · MAX ${engineMode === 'server' ? (serverCapabilities?.max_image_files || 5) : 5} SCANNED IMAGES` : ''}</span>
             </div> : <div className="file-card"><div className={`file-type ${file.type === 'application/pdf' ? 'type-pdf' : file.type.startsWith('image/') ? 'type-image' : 'type-doc'}`}>{file.type === 'application/pdf' ? <FileText size={20}/> : file.type.startsWith('image/') ? <Image size={20}/> : <FileText size={20}/>}</div><div className="file-details"><strong>{file.name}{batchFiles.length > 1 ? ` + ${batchFiles.length - 1} more` : ''}</strong><span>{prettySize(batchFiles.reduce((sum, item) => sum + item.size, 0) || file.size)}{batchFiles.length > 1 ? ` · ${batchFiles.length} images` : ''} <i>·</i> Ready to process</span></div><button className="remove-file" disabled={busy} onClick={clearCurrent} aria-label="Remove file"><X size={17}/></button></div>}
             {error && <div className="error-message"><X size={15}/>{error}</div>}
-            {busy && <div className="progress-block"><div className="progress-meta"><span>{activeTool.id.startsWith('ocr') ? 'Recognizing page content…' : 'Working on your file…'}</span><span>{progress}%</span></div><div className="progress-track"><span style={{ width: `${progress}%` }}/></div><small>{engineMode === 'server' ? 'The file is being sent to your configured server over this connection.' : 'Keep this tab open while processing runs locally.'}</small></div>}
+            {busy && <div className="progress-block"><div className="progress-meta"><span>{activeTool.id.startsWith('ocr') ? 'Recognizing page content…' : 'Working on your file…'}</span><span>{progress}%</span></div><div className="progress-track"><span style={{ width: `${progress}%` }}/></div><small>{localFallback ? 'The server limit was reached; retrying in your browser. Keep this tab open.' : engineMode === 'server' ? 'The file is being sent to your configured server over this connection.' : 'Keep this tab open while processing runs locally.'}</small></div>}
             {result && <div className="result-card"><div className="success-badge"><BadgeCheck size={18}/></div><div className="result-copy"><strong>{result.label}</strong><span>{result.name || 'Your text is ready to edit'}</span></div>{result.blob && <button className="download-button" onClick={() => { downloadBlob(result.blob, result.name); clearCurrent(); }}><ArrowDownToLine size={16}/> Download</button>}</div>}
             {result?.items?.length > 0 && <div className="pages-list">{result.items.map(item => <div className="page-output" key={item.name}><Image size={16}/><span>{item.name}</span><button onClick={() => { downloadBlob(item.blob, item.name); const remaining = result.items.filter(output => output.name !== item.name); if (remaining.length) setResult({ ...result, items: remaining, label: `${remaining.length} page${remaining.length === 1 ? '' : 's'} remaining to download` }); else clearCurrent(); }} aria-label={`Download ${item.name}`}><ArrowDownToLine size={15}/></button></div>)}</div>}
             <div className="convert-footer"><div className="local-note"><LockKeyhole size={14}/><span>{engineMode === 'server' ? 'Your self-hosted engine' : '100% local processing'}</span></div><button className="primary-button" disabled={!canRun} onClick={run}>{busy ? <><span className="button-spinner"/> Processing</> : <>{activeTool.id.startsWith('ocr') ? 'Recognize text' : 'Convert file'} <ArrowRight size={16}/></>}</button></div>

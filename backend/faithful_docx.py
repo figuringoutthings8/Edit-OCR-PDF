@@ -246,12 +246,22 @@ def _correct_isolated_vertical_bar(words):
     return words
 
 
+def _prepare_ocr_image(rgb: np.ndarray) -> Image.Image:
+    """Lift contrast for a photographed/faded page without altering its artwork coordinates."""
+    gray = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY)
+    low, high = np.percentile(gray, (1, 99))
+    if high - low >= 205:
+        return Image.fromarray(rgb)
+    stretched = np.clip((gray.astype(np.float32) - low) * (255.0 / max(1.0, high - low)), 0, 255)
+    return Image.fromarray(stretched.astype(np.uint8))
+
+
 def _clean_and_ocr_page(image_path: Path, language: str, dpi: int):
     rgb = np.asarray(Image.open(image_path).convert("RGB"))
     height, width = rgb.shape[:2]
     try:
         data = pytesseract.image_to_data(
-            Image.fromarray(rgb), lang=language, output_type=pytesseract.Output.DICT, timeout=180
+            _prepare_ocr_image(rgb), lang=language, output_type=pytesseract.Output.DICT, timeout=180
         )
     except pytesseract.TesseractNotFoundError as exc:
         raise RuntimeError("Tesseract OCR is not installed in the server image.") from exc

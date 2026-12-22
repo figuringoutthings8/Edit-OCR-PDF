@@ -21,6 +21,32 @@ def fake_ocr_data(text="OCR transcript words"):
     }
 
 
+def test_ocr_preparation_stretches_low_contrast_photos_without_changing_source_pixels():
+    import numpy as np
+
+    rgb = np.full((40, 40, 3), 170, dtype=np.uint8)
+    rgb[:12, :, :] = 130
+    original = rgb.copy()
+
+    prepared = visual_converter._prepare_ocr_image(rgb)
+
+    assert prepared.mode == "L"
+    assert prepared.getextrema() == (0, 255)
+    assert np.array_equal(rgb, original)
+
+
+def test_ocr_preparation_keeps_high_contrast_artwork_in_color():
+    import numpy as np
+
+    rgb = np.full((40, 40, 3), 255, dtype=np.uint8)
+    rgb[:12, :, :] = (0, 0, 0)
+
+    prepared = visual_converter._prepare_ocr_image(rgb)
+
+    assert prepared.mode == "RGB"
+    assert np.array_equal(np.asarray(prepared), rgb)
+
+
 def test_page_artwork_preserves_letterhead_logo_watermark_signature_and_footer_with_editable_date(tmp_path, monkeypatch):
     raster = Image.new("RGB", (200, 300), "white")
     draw = ImageDraw.Draw(raster)

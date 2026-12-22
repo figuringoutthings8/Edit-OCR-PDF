@@ -1,4 +1,5 @@
 import { flattenOcrWordsWithLines } from './ocrWords.js';
+import { enhanceLowContrastOcrPixels } from './ocrEnhance.js';
 
 function median(values) {
   if (!values.length) return 255;
@@ -279,8 +280,22 @@ export async function makePositionedPdfDocx(file, onProgress, {
       const canvas = createCanvas();
       canvas.width = Math.ceil(viewport.width); canvas.height = Math.ceil(viewport.height);
       renderedPixels += canvas.width * canvas.height;
-      await page.render({ canvasContext: canvas.getContext('2d', { willReadFrequently: true }), viewport }).promise;
-      const { data } = await worker.recognize(canvas, {}, { text: true, blocks: true });
+      const context = canvas.getContext('2d', { willReadFrequently: true });
+      await page.render({ canvasContext: context, viewport }).promise;
+      const sourcePixels = context.getImageData(0, 0, canvas.width, canvas.height);
+      const enhancedPixels = enhanceLowContrastOcrPixels(sourcePixels);
+      if (enhancedPixels) {
+        const ocrPixels = context.createImageData(canvas.width, canvas.height);
+        ocrPixels.data.set(enhancedPixels);
+        context.putImageData(ocrPixels, 0, 0);
+      }
+      let data;
+      try {
+        ({ data } = await worker.recognize(canvas, {}, { text: true, blocks: true }));
+      } finally {
+        // Keep the original photo for artwork, color sampling, and selective glyph cleanup.
+        if (enhancedPixels) context.putImageData(sourcePixels, 0, 0);
+      }
       const boxes = cleanOcrGlyphs(canvas, flattenOcrWordsWithLines(data));
       const png = await new Promise((resolve, reject) => canvas.toBlob(blob => blob ? resolve(blob) : reject(new Error(`Could not render PDF page ${index} for Word export.`)), 'image/png'));
       const imageBytes = new Uint8Array(await png.arrayBuffer());

@@ -126,6 +126,7 @@ test('keeps header and footer OCR as page artwork while retaining body OCR as ed
     { text: 'January', confidence: 99, bbox: { x0: 18, y0: 24, x1: 44, y1: 32 } },
     { text: '2025', confidence: 99, bbox: { x0: 46, y0: 24, x1: 64, y1: 32 } },
     { text: 'Body text', confidence: 99, bbox: { x0: 10, y0: 35, x1: 60, y1: 44 } },
+    { text: 'Footer banner', confidence: 99, bbox: { x0: 10, y0: 84, x1: 60, y1: 90 } },
     { text: 'Footer', confidence: 99, bbox: { x0: 10, y0: 96, x1: 60, y1: 99 } },
   ]);
   assert.deepEqual(editable.map(word => word.text), ['Ref.', 'No.', '001/2026', '5', 'January', '2025', 'Body text']);

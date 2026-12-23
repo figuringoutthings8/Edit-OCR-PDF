@@ -211,7 +211,9 @@ export function cleanOcrGlyphs(canvas, words) {
     });
   });
   // Preserve letterhead, logos, watermarks, signatures, and footer details as raster artwork.
-  const accepted = candidates.filter(word => dateWords.has(word) || headerMetadataWords.has(word) || (word.bbox.y0 >= height * 0.16 && word.bbox.y1 <= height * 0.94));
+  const accepted = candidates.filter(word => headerMetadataWords.has(word)
+    || (dateWords.has(word) && word.bbox.y0 <= height * 0.22)
+    || (word.bbox.y0 >= height * 0.16 && word.bbox.y1 <= height * 0.85));
   const positioned = [];
   for (const word of accepted) {
     const { x0, y0, x1, y1 } = word.bbox;

@@ -128,6 +128,24 @@ def test_header_reference_number_is_included_as_editable_ocr(tmp_path, monkeypat
     assert [text for _box, text, _color, _paragraph, _line in lines] == data["text"]
 
 
+def test_header_reocr_uses_tight_original_coordinates_instead_of_broad_crop_boxes():
+    header_words = [
+        (98, 10, 155, 90, "Ref.", 93),
+        (160, 10, 205, 90, "No.", 91),
+        (210, 10, 420, 90, "0042/2026", 88),
+    ]
+    source_words = [
+        (100, 40, 150, 56, "Rer.", 24),
+        (162, 41, 202, 56, "No.", 31),
+        (212, 39, 415, 55, "0042/2026", 12),
+    ]
+
+    mapped = visual_converter._map_header_words_to_source_boxes(header_words, source_words)
+
+    assert [word[4] for word in mapped] == ["Ref.", "No.", "0042/2026"]
+    assert all(39 <= word[1] <= 41 and 54 <= word[3] <= 56 for word in mapped)
+
+
 def test_header_region_reocr_recovers_reference_and_date_hidden_by_full_page_layout(tmp_path, monkeypatch):
     page = tmp_path / "header-stamp.png"
     Image.new("RGB", (1000, 400), "white").save(page)
@@ -161,6 +179,38 @@ def test_header_region_reocr_recovers_reference_and_date_hidden_by_full_page_lay
     assert text[-3:] == ["Date:", "-", "06/08/2023"]
 
 
+def test_centered_upper_page_heading_is_kept_as_original_artwork(tmp_path, monkeypatch):
+    import numpy as np
+
+    raster = Image.new("RGB", (1000, 1000), "white")
+    draw = ImageDraw.Draw(raster)
+    # Simulate glyphs plus an underline connected to the centered title.
+    draw.rectangle((320, 300, 350, 325), fill="black")
+    draw.rectangle((360, 300, 435, 325), fill="black")
+    draw.rectangle((445, 300, 465, 325), fill="black")
+    draw.rectangle((475, 300, 540, 325), fill="black")
+    draw.rectangle((550, 300, 680, 325), fill="black")
+    draw.line((320, 332, 680, 332), fill="black", width=2)
+    draw.rectangle((100, 600, 160, 620), fill="black")
+    page = tmp_path / "centered-heading.png"
+    raster.save(page)
+    data = {
+        "text": [":", ":", "To", "Whom", "It", "May", "Concern", "Body"],
+        "conf": ["96"] * 8,
+        "left": [43, 210, 320, 360, 445, 475, 550, 100],
+        "top": [300] * 7 + [600],
+        "width": [4, 7, 30, 75, 20, 65, 130, 60], "height": [1, 4, 26, 26, 26, 26, 26, 26],
+        "block_num": [1] * 8, "par_num": [1] * 8, "line_num": [1] * 7 + [2],
+    }
+    monkeypatch.setattr(converter.pytesseract, "image_to_data", lambda *_args, **_kwargs: data)
+
+    cleaned, lines = visual_converter._clean_and_ocr_page(page, "eng", 300)
+
+    assert [text for _, text, _, _, _ in lines] == ["Body"]
+    assert np.array_equal(np.asarray(cleaned.crop((310, 290, 690, 340))), np.asarray(raster.crop((310, 290, 690, 340))))
+    assert cleaned.getpixel((120, 610)) != raster.getpixel((120, 610))
+
+
 def test_page_artwork_preserves_letterhead_logo_watermark_signature_and_footer_with_editable_date(tmp_path, monkeypatch):
     raster = Image.new("RGB", (200, 300), "white")
     draw = ImageDraw.Draw(raster)
@@ -173,13 +223,13 @@ def test_page_artwork_preserves_letterhead_logo_watermark_signature_and_footer_w
     draw.point((27, 150), fill=(170, 170, 170))  # adjacent artwork beyond the cleanup fringe
     draw.rectangle((70, 140, 95, 160), fill=(170, 170, 170))
     draw.line([(110, 185), (120, 178), (130, 192), (140, 180), (150, 190)], fill="black", width=3)  # handwritten signature
-    draw.rectangle((30, 270, 80, 290), fill="black")
+    draw.rectangle((30, 250, 80, 290), fill="black")
     page = tmp_path / "features.png"
     raster.save(page)
     data = {
         "text": ["LETTERHEAD", "12/01/2025", "BODYTEXT", "FOOTER"],
         "conf": ["95", "95", "95", "95"],
-        "left": [30, 100, 30, 30], "top": [20, 35, 140, 270],
+        "left": [30, 100, 30, 30], "top": [20, 35, 140, 250],
         "width": [50, 70, 65, 50], "height": [20, 15, 20, 20],
         "block_num": [1, 1, 1, 1], "par_num": [1, 1, 1, 1], "line_num": [1, 4, 2, 3],
     }
@@ -190,6 +240,7 @@ def test_page_artwork_preserves_letterhead_logo_watermark_signature_and_footer_w
     assert [text for _, text, _, _, _ in lines] == ["12/01/2025", "BODYTEXT"]
     assert cleaned.getpixel((40, 30)) == (0, 0, 0)  # letterhead remains unchanged
     assert cleaned.getpixel((130, 20)) == (30, 100, 190)  # logo artwork remains unchanged
+    assert cleaned.getpixel((40, 260)) == (0, 0, 0)  # footer OCR is not cleaned or overlaid
     assert cleaned.getpixel((40, 280)) == (0, 0, 0)  # footer remains unchanged
     assert cleaned.getpixel((80, 150)) == (170, 170, 170)  # light watermark survives
     assert cleaned.getpixel((29, 150)) != (160, 160, 160)  # antialiased text fringe is cleaned

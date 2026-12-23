@@ -329,6 +329,77 @@ def _ocr_lines(data, y_offset: int = 0, confidence_floor: float = 50.0):
     return lines
 
 
+def _is_centered_heading(words, page_width: int, page_height: int) -> bool:
+    """Keep short, centered upper-page titles as original artwork instead of erasing them."""
+    if not words:
+        return False
+    # Ignore punctuation/noise tokens that Tesseract can attach to the same line from
+    # distant page marks; they must not drag the title's measured center off the page.
+    content_words = [word for word in words if re.search(r"[A-Za-z0-9]", word[4])]
+    if not content_words:
+        return False
+    text = " ".join(word[4] for word in content_words).strip()
+    if len(text.split()) > 10 or len(text) > 90:
+        return False
+    if HEADER_METADATA_RE.search(text) or DATE_LINE_RE.search(text):
+        return False
+    x0 = min(word[0] for word in content_words); y0 = min(word[1] for word in content_words)
+    x1 = max(word[2] for word in content_words); y1 = max(word[3] for word in content_words)
+    if y0 < page_height * 0.22 or y1 > page_height * 0.50:
+        return False
+    if x1 - x0 > page_width * 0.62:
+        return False
+    return abs((x0 + x1) / 2 - page_width / 2) <= page_width * 0.09
+
+
+def _map_header_words_to_source_boxes(header_words, source_words):
+    """Use high-confidence header OCR text but tight, source-coordinate boxes from raw OCR."""
+    mapped = []
+    matched_flags = []
+    used = set()
+    for word in header_words:
+        x0, y0, x1, y1, text, confidence = word
+        target_width = max(1, x1 - x0)
+        target_height = max(1, y1 - y0)
+        target_cy = (y0 + y1) / 2
+        best = None
+        for index, source in enumerate(source_words):
+            if index in used:
+                continue
+            sx0, sy0, sx1, sy1, _source_text, _source_confidence = source
+            source_width = max(1, sx1 - sx0)
+            if source_width > target_width * 2.5 or target_width > source_width * 2.5:
+                continue
+            overlap = max(0, min(x1, sx1) - max(x0, sx0)) / max(1, min(target_width, source_width))
+            source_cy = (sy0 + sy1) / 2
+            vertical_limit = max(18, min(target_height, sy1 - sy0) * 1.5)
+            vertical_distance = abs(target_cy - source_cy)
+            if overlap < 0.25 or vertical_distance > vertical_limit:
+                continue
+            score = overlap - 0.25 * vertical_distance / vertical_limit
+            if best is None or score > best[0]:
+                best = (score, index, source)
+        if best:
+            _, source_index, source = best
+            used.add(source_index)
+            mapped.append((*source[:4], text, confidence))
+            matched_flags.append(True)
+        else:
+            mapped.append((x0, y0, x1, y1, text, confidence))
+            matched_flags.append(False)
+
+    source_boxes = [word for word, matched in zip(mapped, matched_flags) if matched]
+    if source_boxes:
+        center_y = float(np.median([(word[1] + word[3]) / 2 for word in source_boxes]))
+        glyph_height = max(1, int(round(float(np.median([word[3] - word[1] for word in source_boxes])))))
+        for index, (word, matched) in enumerate(zip(mapped, matched_flags)):
+            if not matched:
+                x0, _y0, x1, _y1, text, confidence = word
+                mapped[index] = (x0, int(round(center_y - glyph_height / 2)), x1,
+                                 int(round(center_y + glyph_height / 2)), text, confidence)
+    return sorted(mapped, key=lambda word: word[0])
+
+
 def _clean_and_ocr_page(image_path: Path, language: str, dpi: int):
     rgb = np.asarray(Image.open(image_path).convert("RGB"))
     height, width = rgb.shape[:2]
@@ -337,6 +408,7 @@ def _clean_and_ocr_page(image_path: Path, language: str, dpi: int):
         data = pytesseract.image_to_data(
             source_image, lang=language, output_type=pytesseract.Output.DICT, timeout=180
         )
+        source_data = data
         # Contrast normalization can help faded photos but can also amplify paper texture
         # enough to break already-readable type. Only keep it when the raw OCR pass is weak.
         prepared_ocr = _prepare_ocr_image(rgb)
@@ -370,6 +442,14 @@ def _clean_and_ocr_page(image_path: Path, language: str, dpi: int):
             key: words for key, words in header_lines.items()
             if _metadata_categories(" ".join(word[4] for word in words))
         }
+        source_header_words = [
+            word for source_line in _ocr_lines(source_data, confidence_floor=0).values()
+            for word in source_line if word[1] <= int(height * 0.22)
+        ]
+        metadata_lines = {
+            key: _map_header_words_to_source_boxes(words, source_header_words)
+            for key, words in metadata_lines.items()
+        }
         if metadata_lines:
             targeted_categories = set().union(*(
                 _metadata_categories(" ".join(word[4] for word in words))
@@ -390,6 +470,11 @@ def _clean_and_ocr_page(image_path: Path, language: str, dpi: int):
     editable_words = []
     word_boxes = []
     for key, all_words in sorted(line_words.items(), key=lambda item: min(word[1] for word in item[1])):
+        # A short centered line in the upper page is commonly a printed document title.
+        # Leave both its original pixels and text untouched to avoid damaging underlines or
+        # nearby artwork; ordinary body lines remain independently editable.
+        if _is_centered_heading(all_words, width, height):
+            continue
         words = _select_editable_line_words(all_words, height)
         if not words:
             continue
@@ -397,9 +482,10 @@ def _clean_and_ocr_page(image_path: Path, language: str, dpi: int):
         text = " ".join(word[4] for word in words).strip()
         x0 = min(word[0] for word in words); y0 = min(word[1] for word in words)
         x1 = max(word[2] for word in words); y1 = max(word[3] for word in words)
-        is_body = y0 >= int(height * 0.16) and y1 <= int(height * 0.94)
+        is_body = y0 >= int(height * 0.16) and y1 <= int(height * 0.85)
         is_header_metadata = y0 <= int(height * 0.22) and HEADER_METADATA_RE.search(text)
-        if not is_body and not DATE_LINE_RE.search(text) and not is_header_metadata:
+        is_header_date = y0 <= int(height * 0.22) and DATE_LINE_RE.search(text)
+        if not is_body and not is_header_date and not is_header_metadata:
             continue
         word_boxes.extend((word[0], word[1], word[2], word[3]) for word in words)
         # Keep each OCR word at its own source location. This preserves the scan's exact

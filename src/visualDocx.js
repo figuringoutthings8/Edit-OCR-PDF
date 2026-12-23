@@ -9,6 +9,18 @@ function median(values) {
 
 const PDF_CSS_PIXELS_PER_POINT = 96 / 72;
 
+export function scoreOcrWordQuality(words) {
+  let weightedConfidence = 0; let characterCount = 0;
+  for (const word of words || []) {
+    const value = String(word.text || '').replace(/[^\p{L}\p{N}]/gu, '');
+    const confidence = Number(word.confidence);
+    if (!value || !Number.isFinite(confidence) || confidence < 0 || confidence > 100) continue;
+    weightedConfidence += confidence * value.length;
+    characterCount += value.length;
+  }
+  return characterCount ? weightedConfidence / characterCount : 0;
+}
+
 export function fitPageToWordLimits(widthPt, heightPt) {
   const scale = Math.min(1, (22 * 72) / Math.max(widthPt, heightPt));
   return [widthPt * scale, heightPt * scale];
@@ -199,7 +211,9 @@ export function cleanOcrGlyphs(canvas, words) {
     });
   });
   // Preserve letterhead, logos, watermarks, signatures, and footer details as raster artwork.
-  const accepted = candidates.filter(word => dateWords.has(word) || headerMetadataWords.has(word) || (word.bbox.y0 >= height * 0.16 && word.bbox.y1 <= height * 0.94));
+  const accepted = candidates.filter(word => headerMetadataWords.has(word)
+    || (dateWords.has(word) && word.bbox.y0 <= height * 0.22)
+    || (word.bbox.y0 >= height * 0.16 && word.bbox.y1 <= height * 0.85));
   const positioned = [];
   for (const word of accepted) {
     const { x0, y0, x1, y1 } = word.bbox;
@@ -342,14 +356,18 @@ export async function makePositionedPdfDocx(file, onProgress, {
       await page.render({ canvasContext: context, viewport }).promise;
       const sourcePixels = context.getImageData(0, 0, canvas.width, canvas.height);
       const enhancedPixels = enhanceLowContrastOcrPixels(sourcePixels);
-      if (enhancedPixels) {
-        const ocrPixels = context.createImageData(canvas.width, canvas.height);
-        ocrPixels.data.set(enhancedPixels);
-        context.putImageData(ocrPixels, 0, 0);
-      }
       let data;
       try {
         ({ data } = await worker.recognize(canvas, {}, { text: true, blocks: true }));
+        const sourceWords = flattenOcrWordsWithLines(data);
+        if (enhancedPixels && scoreOcrWordQuality(sourceWords) < 85) {
+          const ocrPixels = context.createImageData(canvas.width, canvas.height);
+          ocrPixels.data.set(enhancedPixels);
+          context.putImageData(ocrPixels, 0, 0);
+          const enhancedResult = await worker.recognize(canvas, {}, { text: true, blocks: true });
+          const enhancedWords = flattenOcrWordsWithLines(enhancedResult.data);
+          if (scoreOcrWordQuality(enhancedWords) > scoreOcrWordQuality(sourceWords) + 1) data = enhancedResult.data;
+        }
       } finally {
         // Keep the original photo for artwork, color sampling, and selective glyph cleanup.
         if (enhancedPixels) context.putImageData(sourcePixels, 0, 0);

@@ -170,14 +170,18 @@ test('keeps header and footer OCR as page artwork while retaining body OCR as ed
     { text: 'Ref.', confidence: 99, __visualLineId: 'header-ref', bbox: { x0: 10, y0: 17, x1: 22, y1: 22 } },
     { text: 'No.', confidence: 99, __visualLineId: 'header-ref', bbox: { x0: 24, y0: 17, x1: 38, y1: 22 } },
     { text: '001/2026', confidence: 99, __visualLineId: 'header-ref', bbox: { x0: 40, y0: 17, x1: 80, y1: 22 } },
-    { text: '5', confidence: 99, bbox: { x0: 10, y0: 24, x1: 16, y1: 32 } },
-    { text: 'January', confidence: 99, bbox: { x0: 18, y0: 24, x1: 44, y1: 32 } },
-    { text: '2025', confidence: 99, bbox: { x0: 46, y0: 24, x1: 64, y1: 32 } },
+    { text: '5', confidence: 99, bbox: { x0: 10, y0: 17, x1: 16, y1: 22 } },
+    { text: 'January', confidence: 99, bbox: { x0: 18, y0: 17, x1: 44, y1: 22 } },
+    { text: '2025', confidence: 99, bbox: { x0: 46, y0: 17, x1: 64, y1: 22 } },
+    { text: 'Body start', confidence: 99, bbox: { x0: 10, y0: 23, x1: 60, y1: 29 } },
     { text: 'Body text', confidence: 99, bbox: { x0: 10, y0: 35, x1: 60, y1: 44 } },
+    { text: 'Body end', confidence: 99, bbox: { x0: 10, y0: 78, x1: 60, y1: 83 } },
     { text: 'Footer banner', confidence: 99, bbox: { x0: 10, y0: 84, x1: 60, y1: 90 } },
     { text: 'Footer', confidence: 99, bbox: { x0: 10, y0: 96, x1: 60, y1: 99 } },
   ]);
-  assert.deepEqual(editable.map(word => word.text), ['Ref.', 'No.', '001/2026', 'Body text']);
+  assert.deepEqual(editable.map(word => word.text), [
+    'Ref.', 'No.', '001/2026', '5', 'January', '2025', 'Body start', 'Body text', 'Body end',
+  ]);
 });
 
 test('retains a short medium-confidence body word between reliable OCR words for editing', () => {

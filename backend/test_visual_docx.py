@@ -453,6 +453,24 @@ def test_visual_docx_keeps_header_reference_and_date_as_artwork(tmp_path, monkey
     assert "Ref. No. 001/2026" in xml
     assert "Date: 06/08/2023" in xml
 
+def test_visual_docx_keeps_body_text_editable_from_near_top_to_near_bottom(tmp_path, monkeypatch):
+    source = tmp_path / "body.pdf"
+    source.write_bytes(b"mock source")
+    page = tmp_path / "body.png"
+    Image.new("RGB", (1000, 1000), "white").save(page)
+    lines = [
+        ((100, 240, 380, 275), "Opening body text", "202020", (1, 1), (1, 1, 1)),
+        ((100, 800, 390, 835), "Closing body text", "202020", (2, 1), (2, 1, 1)),
+    ]
+    monkeypatch.setattr(visual_converter, "_clean_and_ocr_page", lambda *_args: (Image.new("RGB", (1000, 1000), "white"), lines))
+
+    output = visual_converter.pdf_to_faithful_docx(source, [page], tmp_path, 300, "eng", page_sizes_pt=[(500, 500)])
+    with ZipFile(output) as archive:
+        xml = archive.read("word/document.xml").decode("utf-8")
+    assert "Opening body text" in xml
+    assert "Closing body text" in xml
+
+
 def test_lines_in_the_same_ocr_paragraph_share_a_consistent_font_size(tmp_path, monkeypatch):
     source = tmp_path / "paragraph.pdf"
     source.write_bytes(b"mock source")

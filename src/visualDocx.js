@@ -303,7 +303,7 @@ export function cleanOcrGlyphs(canvas, words) {
     if (isHeaderMetadata && word.bbox.y0 <= height * 0.22) {
       return !hasChromaticInkInBox(original, width, height, word.bbox);
     }
-    return word.bbox.y0 >= height * 0.30 && word.bbox.y1 <= height * 0.75
+    return word.bbox.y0 >= height * 0.22 && word.bbox.y1 <= height * 0.85
       && !artworkProtectedWords.has(word);
   });
   const positioned = [];

@@ -567,7 +567,7 @@ def _clean_and_ocr_page(image_path: Path, language: str, dpi: int):
         all_bottom = max(word[3] for word in all_words)
         all_text = " ".join(word[4] for word in all_words)
         is_header_metadata = all_top <= int(height * 0.22) and bool(_metadata_categories(all_text))
-        is_body_region = all_top >= int(height * 0.30) and all_bottom <= int(height * 0.75)
+        is_body_region = all_top >= int(height * 0.22) and all_bottom <= int(height * 0.85)
         if not is_header_metadata and not is_body_region:
             continue
         if is_header_metadata:
@@ -708,7 +708,7 @@ def pdf_to_faithful_docx(
             line_bottom = max(box[3] for box in boxes)
             line_text = " ".join(entry[1] for entry in entries)
             is_header_metadata = line_top <= int(px_height * 0.22) and bool(_metadata_categories(line_text))
-            is_body_region = line_top >= int(px_height * 0.30) and line_bottom <= int(px_height * 0.75)
+            is_body_region = line_top >= int(px_height * 0.22) and line_bottom <= int(px_height * 0.85)
             if not is_header_metadata and not is_body_region:
                 continue
             if is_header_metadata:

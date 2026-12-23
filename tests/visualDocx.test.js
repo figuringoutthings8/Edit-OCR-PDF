@@ -49,6 +49,43 @@ test('fits editable OCR words to their source glyph bounds instead of expanding 
   assert.ok(Math.abs(scaled.fontSize - fitted.fontSize * 0.5) < 0.1);
 });
 
+test('aligns OCR-split reference and date lines to one header baseline', () => {
+  const canvas = new MockCanvas(); canvas.width = 700; canvas.height = 1000;
+  const headerWords = [
+    { text: 'Ref.', confidence: 95, __visualLineId: 'ref', __visualParagraphId: 'header', __visualBaseline: { x0: 40, y0: 236, x1: 300, y1: 236 }, bbox: { x0: 40, y0: 200, x1: 80, y1: 240 } },
+    { text: 'No.', confidence: 95, __visualLineId: 'ref', __visualParagraphId: 'header', __visualBaseline: { x0: 40, y0: 236, x1: 300, y1: 236 }, bbox: { x0: 85, y0: 200, x1: 120, y1: 240 } },
+    { text: '001/2026', confidence: 95, __visualLineId: 'ref', __visualParagraphId: 'header', __visualBaseline: { x0: 40, y0: 236, x1: 300, y1: 236 }, bbox: { x0: 125, y0: 200, x1: 240, y1: 240 } },
+    { text: 'Date:', confidence: 95, __visualLineId: 'date', __visualParagraphId: 'header', __visualBaseline: { x0: 350, y0: 218, x1: 650, y1: 218 }, bbox: { x0: 350, y0: 182, x1: 410, y1: 222 } },
+    { text: '06/08/2023', confidence: 95, __visualLineId: 'date', __visualParagraphId: 'header', __visualBaseline: { x0: 350, y0: 218, x1: 650, y1: 218 }, bbox: { x0: 415, y0: 182, x1: 550, y1: 222 } },
+  ];
+  const positioned = cleanOcrGlyphs(canvas, headerWords);
+  assert.equal(new Set(positioned.map(word => word.baselineY)).size, 1);
+  assert.ok(positioned.every(word => word.headerMetadata));
+});
+
+test('fits header OCR text above the OCR-box offset so it stays between printed rules', () => {
+  const box = { left: 400, top: 400, right: 520, bottom: 440, text: 'Date:' };
+  const normal = fitOcrWordBox(box, 1, 1, 595, 842, 11.5, 450);
+  const header = fitOcrWordBox(box, 1, 1, 595, 842, 11.5, 450, 8);
+  assert.equal(header.y, normal.y - 8);
+});
+
+test('expands a narrow OCR word box left when OCR clips leading printed glyphs', () => {
+  const canvas = new MockCanvas(); canvas.width = 700; canvas.height = 1000;
+  const setPixel = (x, y, rgb) => canvas.pixels.set([...rgb, 255], (y * canvas.width + x) * 4);
+  for (let y = 600; y <= 644; y++) for (let x = 190; x <= 333; x++) setPixel(x, y, [0, 0, 0]);
+  for (let y = 608; y <= 635; y++) for (let x = 350; x <= 477; x++) setPixel(x, y, [0, 0, 0]);
+  for (let y = 600; y <= 644; y++) for (let x = 490; x <= 650; x++) setPixel(x, y, [0, 0, 0]);
+  const positioned = cleanOcrGlyphs(canvas, [
+    { text: '(Kishan', confidence: 95, __visualLineId: 'signature-name', bbox: { x0: 190, y0: 600, x1: 333, y1: 645 } },
+    { text: 'Kumar', confidence: 93, __visualLineId: 'signature-name', bbox: { x0: 402, y0: 608, x1: 477, y1: 635 } },
+    { text: 'Keshari)', confidence: 91, __visualLineId: 'signature-name', bbox: { x0: 490, y0: 600, x1: 650, y1: 644 } },
+  ]);
+  const word = positioned.find(entry => entry.text === 'Kumar');
+  assert.ok(word.left <= 350);
+  assert.ok(Math.min(...canvas.pixels.slice((620 * canvas.width + 360) * 4, (620 * canvas.width + 361) * 4)) > 150);
+});
+
 test('sizes OCR from visible glyph height instead of shrinking it as if it included line leading', () => {
   const fontSize = fitOcrLineFont([{ left: 0, top: 0, right: 800, bottom: 20, text: 'OK' }], 1);
   assert.ok(Math.abs(fontSize - 15.75) < 1e-9);

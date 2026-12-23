@@ -329,6 +329,54 @@ def _ocr_lines(data, y_offset: int = 0, confidence_floor: float = 50.0):
     return lines
 
 
+def _correct_narrow_word_boxes(words):
+    """Recover clipped leading glyphs when OCR places a short word far inside a line gap."""
+    ordered = sorted(words, key=lambda word: word[0])
+    if len(ordered) < 2:
+        return ordered
+    line_height = max(1.0, float(np.median([word[3] - word[1] for word in ordered])))
+    minimum_gap = max(10.0, line_height * 0.12)
+    gap_threshold = max(18.0, line_height * 0.55)
+    refined = [ordered[0]]
+    for word in ordered[1:]:
+        x0, y0, x1, y1, text, confidence = word
+        previous = refined[-1]
+        previous_right = previous[2]
+        gap = x0 - previous_right
+        expected_width = _estimated_text_width_em(text) * line_height + line_height * 0.08
+        observed_width = x1 - x0
+        if (
+            len(re.findall(r"[A-Za-z]", text)) >= 3
+            and gap > gap_threshold
+            and observed_width < expected_width * 0.72
+        ):
+            left_limit = previous_right + minimum_gap
+            corrected_left = max(left_limit, x1 - expected_width)
+            if corrected_left < x0:
+                x0 = int(max(0, round(corrected_left)))
+                word = (x0, y0, x1, y1, text, confidence)
+        refined.append(word)
+    return refined
+
+
+def _shared_header_metadata_baseline(ocr_lines, page_height: int):
+    """Return a shared image-space baseline for reference/date rows the OCR split apart."""
+    header_rows = {}
+    for key, row in ocr_lines.items():
+        top = row["bounds"][1]
+        text = " ".join(text for _box, text in row["words"])
+        if top <= int(page_height * 0.22) and (HEADER_METADATA_RE.search(text) or DATE_LINE_RE.search(text)):
+            header_rows[key] = row
+    if len(header_rows) < 2:
+        return set(header_rows), None
+    centers = [(row["bounds"][1] + row["bounds"][3]) / 2 for row in header_rows.values()]
+    heights = [row["bounds"][3] - row["bounds"][1] for row in header_rows.values()]
+    if max(centers) - min(centers) > max(24, float(np.median(heights)) * 0.75):
+        return set(header_rows), None
+    line_baselines = [float(np.median([box[3] for box, _text in row["words"]])) for row in header_rows.values()]
+    return set(header_rows), float(np.median(line_baselines))
+
+
 def _is_centered_heading(words, page_width: int, page_height: int) -> bool:
     """Keep short, centered upper-page titles as original artwork instead of erasing them."""
     if not words:
@@ -478,6 +526,7 @@ def _clean_and_ocr_page(image_path: Path, language: str, dpi: int):
         words = _select_editable_line_words(all_words, height)
         if not words:
             continue
+        words = _correct_narrow_word_boxes(words)
         words = _correct_isolated_vertical_bar(words)
         text = " ".join(word[4] for word in words).strip()
         x0 = min(word[0] for word in words); y0 = min(word[1] for word in words)
@@ -622,6 +671,12 @@ def pdf_to_faithful_docx(
             paragraph_candidates.setdefault(row["paragraph"], []).append(candidate)
         paragraph_sizes = {key: float(np.median(sizes)) for key, sizes in paragraph_candidates.items()}
         line_baselines = {key: float(np.median(row["baselines"])) for key, row in ocr_lines.items() if row["baselines"]}
+        header_line_keys, shared_header_baseline = _shared_header_metadata_baseline(ocr_lines, px_height)
+        if header_line_keys:
+            header_baseline_correction = 8.0 * px_height / page_height_pt
+            for key in header_line_keys:
+                baseline = shared_header_baseline if shared_header_baseline is not None else line_baselines[key]
+                line_baselines[key] = baseline - header_baseline_correction
         line_word_offsets = {}
         for line_key, row in ocr_lines.items():
             line_font = min(paragraph_sizes[row["paragraph"]], line_candidates[line_key])

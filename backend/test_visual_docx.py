@@ -128,6 +128,64 @@ def test_header_reference_number_is_included_as_editable_ocr(tmp_path, monkeypat
     assert [text for _box, text, _color, _paragraph, _line in lines] == data["text"]
 
 
+def test_header_metadata_rows_share_a_baseline_without_moving_source_cleanup_boxes():
+    ocr_lines = {
+        (1, 4, 1): {
+            "bounds": [1260, 406, 1619, 444],
+            "words": [((1260, 409, 1365, 444), "Date:"), ((1378, 406, 1619, 443), "06/08/2023")],
+        },
+        (1, 5, 1): {
+            "bounds": [167, 421, 705, 463],
+            "words": [((167, 428, 245, 463), "Ref."), ((260, 426, 342, 463), "No.:"),
+                      ((355, 421, 705, 459), "001/CAC/86/1312")],
+        },
+    }
+
+    keys, baseline = visual_converter._shared_header_metadata_baseline(ocr_lines, 2924)
+
+    assert keys == {(1, 4, 1), (1, 5, 1)}
+    assert baseline == pytest.approx(453.25)
+    assert ocr_lines[(1, 4, 1)]["bounds"][1] == 406
+    assert ocr_lines[(1, 5, 1)]["bounds"][1] == 421
+
+
+def test_narrow_ocr_word_box_expands_left_into_an_abnormally_large_word_gap():
+    words = [
+        (190, 1976, 333, 2027, "(Kishan", 94),
+        (402, 1984, 477, 2011, "Kumar", 93),
+        (490, 1972, 650, 2016, "Keshari)", 88),
+    ]
+
+    corrected = visual_converter._correct_narrow_word_boxes(words)
+
+    assert corrected[1][0] == 349
+    assert corrected[1][2] == 477
+    assert corrected[1][4] == "Kumar"
+
+
+def test_cleanup_removes_clipped_leading_letters_and_positions_the_full_name_word(tmp_path, monkeypatch):
+    raster = Image.new("RGB", (700, 1000), "white")
+    draw = ImageDraw.Draw(raster)
+    draw.rectangle((190, 600, 333, 644), fill="black")
+    draw.rectangle((350, 608, 477, 635), fill="black")  # actual Kumar starts well left of OCR's K box
+    draw.rectangle((490, 600, 650, 643), fill="black")
+    page = tmp_path / "underboxed-name.png"
+    raster.save(page)
+    data = {
+        "text": ["(Kishan", "Kumar", "Keshari)"], "conf": ["94", "93", "88"],
+        "left": [190, 402, 490], "top": [600, 608, 600],
+        "width": [143, 75, 160], "height": [45, 27, 44],
+        "block_num": [1] * 3, "par_num": [1] * 3, "line_num": [1] * 3,
+    }
+    monkeypatch.setattr(converter.pytesseract, "image_to_data", lambda *_args, **_kwargs: data)
+
+    cleaned, lines = visual_converter._clean_and_ocr_page(page, "eng", 300)
+
+    name_word = next(line for line in lines if line[1] == "Kumar")
+    assert name_word[0][0] <= 349
+    assert min(cleaned.getpixel((352, 620))) > 150
+
+
 def test_header_reocr_uses_tight_original_coordinates_instead_of_broad_crop_boxes():
     header_words = [
         (98, 10, 155, 90, "Ref.", 93),
@@ -357,6 +415,34 @@ def test_visual_docx_normalizes_supported_inputs_to_pdf_before_ocr(tmp_path, mon
         assert calls and calls[0][0] == adapter
     else:
         assert calls == []
+
+
+def test_visual_docx_aligns_split_reference_and_date_textboxes_over_one_printed_row(tmp_path, monkeypatch):
+    source = tmp_path / "header.pdf"
+    source.write_bytes(b"mock source")
+    page = tmp_path / "header.png"
+    Image.new("RGB", (1000, 1000), "white").save(page)
+    paragraph_key = (1, 1)
+    lines = [
+        ((100, 120, 250, 158), "Ref. No. 001/2026", "202020", paragraph_key, (1, 1, 1)),
+        ((500, 132, 700, 170), "Date: 06/08/2023", "202020", paragraph_key, (1, 1, 2)),
+    ]
+    monkeypatch.setattr(visual_converter, "_clean_and_ocr_page", lambda *_args: (Image.new("RGB", (1000, 1000), "white"), lines))
+
+    output = visual_converter.pdf_to_faithful_docx(source, [page], tmp_path, 300, "eng", page_sizes_pt=[(500, 500)])
+    with ZipFile(output) as archive:
+        root = ET.fromstring(archive.read("word/document.xml"))
+    ns = {"v": "urn:schemas-microsoft-com:vml", "w": "http://schemas.openxmlformats.org/wordprocessingml/2006/main"}
+    baselines = {}
+    for shape in root.findall(".//v:shape", ns):
+        text = "".join(node.text or "" for node in shape.findall(".//w:t", ns))
+        style = shape.get("style", "")
+        if text.startswith("Ref.") or text.startswith("Date:"):
+            top = float(style.split("margin-top:", 1)[1].split("pt", 1)[0])
+            half_points = int(shape.find(".//w:sz", ns).get(f"{{{ns['w']}}}val"))
+            baselines[text.split()[0]] = top + half_points / 2 * 0.82
+    assert baselines.keys() == {"Ref.", "Date:"}
+    assert abs(baselines["Ref."] - baselines["Date:"]) < 0.5
 
 
 def test_lines_in_the_same_ocr_paragraph_share_a_consistent_font_size(tmp_path, monkeypatch):

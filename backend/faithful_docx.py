@@ -234,6 +234,51 @@ def _add_textbox(paragraph, shape_id, box, text, page_width_pt, page_height_pt, 
     paragraph._p.append(shape_run)
 
 
+def _boxes_overlap_chromatic_artwork(rgb: np.ndarray, boxes) -> bool:
+    """Skip replacement only when colored artwork overlaps the actual OCR glyph boxes."""
+    height, width = rgb.shape[:2]
+    for x0, y0, x1, y1 in boxes:
+        left = max(0, int(x0)); top = max(0, int(y0))
+        right = min(width, int(x1)); bottom = min(height, int(y1))
+        if right <= left or bottom <= top:
+            continue
+        patch = rgb[top:bottom, left:right].astype(np.int16)
+        chroma = patch.max(axis=2) - patch.min(axis=2)
+        if int(np.count_nonzero(chroma >= 34)) >= 3 and float(np.mean(chroma >= 34)) >= 0.005:
+            return True
+    return False
+
+
+def _line_overlaps_protected_artwork(rgb: np.ndarray, words) -> bool:
+    """Protect stamps, seals, watermarks, and pen marks from OCR replacement."""
+    if not words:
+        return False
+    height, width = rgb.shape[:2]
+    x0 = max(0, min(int(word[0]) for word in words))
+    y0 = max(0, min(int(word[1]) for word in words))
+    x1 = min(width, max(int(word[2]) for word in words))
+    y1 = min(height, max(int(word[3]) for word in words))
+    if x1 <= x0 or y1 <= y0:
+        return False
+    pad = 6
+    left, top = max(0, x0 - pad), max(0, y0 - pad)
+    right, bottom = min(width, x1 + pad), min(height, y1 + pad)
+    patch = rgb[top:bottom, left:right].astype(np.int16)
+    chroma = patch.max(axis=2) - patch.min(axis=2)
+    if int(np.count_nonzero(chroma >= 34)) >= 3 and float(np.mean(chroma >= 34)) >= 0.005:
+        return True
+    # Faint grayscale seals/watermarks and black pen strokes are often connected to OCR
+    # boxes only by low-contrast edges. Inspect the surrounding ring and conservatively keep
+    # any line whose context contains substantial neutral ink.
+    ring = np.ones(chroma.shape, dtype=bool)
+    ring[max(0, y0 - top):min(bottom - top, y1 - top), max(0, x0 - left):min(right - left, x1 - left)] = False
+    gray = patch.mean(axis=2)
+    ring_gray = gray[ring & (chroma <= 28) & (gray >= 100)]
+    if ring_gray.size < 3:
+        return False
+    return float(np.max(ring_gray) - np.min(ring_gray)) >= 18
+
+
 def _select_editable_line_words(words, page_height: int):
     """Keep strong OCR and short contextual body words, while rejecting low-confidence artwork noise."""
     ordered = sorted(words, key=lambda item: item[0])
@@ -513,11 +558,23 @@ def _clean_and_ocr_page(image_path: Path, language: str, dpi: int):
             for key, words in metadata_lines.items():
                 line_words[("header-pass", *key)] = words
 
-    # Keep letterhead, logos, watermarks, signatures, and footer artwork untouched. Recognized
-    # body lines and labeled header metadata stay editable; low-confidence artwork noise is skipped.
+    # Only central body text and explicitly labeled reference/date fields are editable.
+    # Other header/footer content remains source artwork, as do detected stamps/signatures.
     editable_words = []
     word_boxes = []
     for key, all_words in sorted(line_words.items(), key=lambda item: min(word[1] for word in item[1])):
+        all_top = min(word[1] for word in all_words)
+        all_bottom = max(word[3] for word in all_words)
+        all_text = " ".join(word[4] for word in all_words)
+        is_header_metadata = all_top <= int(height * 0.22) and bool(_metadata_categories(all_text))
+        is_body_region = all_top >= int(height * 0.30) and all_bottom <= int(height * 0.75)
+        if not is_header_metadata and not is_body_region:
+            continue
+        if is_header_metadata:
+            if _boxes_overlap_chromatic_artwork(rgb, [word[:4] for word in all_words]):
+                continue
+        elif _line_overlaps_protected_artwork(rgb, all_words):
+            continue
         # A short centered line in the upper page is commonly a printed document title.
         # Leave both its original pixels and text untouched to avoid damaging underlines or
         # nearby artwork; ordinary body lines remain independently editable.
@@ -629,6 +686,7 @@ def pdf_to_faithful_docx(
         else:
             section = document.sections[0]
         with Image.open(page_path) as page_image:
+            source_rgb = np.asarray(page_image.convert("RGB"))
             px_width, px_height = page_image.size
         if page_sizes_pt and index < len(page_sizes_pt):
             page_width_pt, page_height_pt = page_sizes_pt[index]
@@ -640,6 +698,26 @@ def pdf_to_faithful_docx(
         _set_section(section, page_width, page_height)
 
         cleaned, lines = _clean_and_ocr_page(page_path, language, dpi)
+        entries_by_line = {}
+        for entry in lines:
+            entries_by_line.setdefault(entry[4], []).append(entry)
+        allowed_lines = set()
+        for line_key, entries in entries_by_line.items():
+            boxes = [entry[0] for entry in entries]
+            line_top = min(box[1] for box in boxes)
+            line_bottom = max(box[3] for box in boxes)
+            line_text = " ".join(entry[1] for entry in entries)
+            is_header_metadata = line_top <= int(px_height * 0.22) and bool(_metadata_categories(line_text))
+            is_body_region = line_top >= int(px_height * 0.30) and line_bottom <= int(px_height * 0.75)
+            if not is_header_metadata and not is_body_region:
+                continue
+            if is_header_metadata:
+                if _boxes_overlap_chromatic_artwork(source_rgb, boxes):
+                    continue
+            elif _line_overlaps_protected_artwork(source_rgb, boxes):
+                continue
+            allowed_lines.add(line_key)
+        lines = [entry for entry in lines if entry[4] in allowed_lines]
         clean_path = out_dir / f"{source.stem}-editable-page-{index + 1}-clean.png"
         cleaned.save(clean_path, format="PNG", optimize=True)
         paragraph = document.add_paragraph()

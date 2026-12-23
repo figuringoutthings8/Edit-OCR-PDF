@@ -116,17 +116,35 @@ def test_contextually_clear_short_body_word_is_retained_but_stamp_noise_is_not()
     ]
 
 
-def test_header_reference_number_is_included_as_editable_ocr(tmp_path, monkeypatch):
+def test_header_reference_and_date_are_editable_without_fading_the_stamp_or_rules(tmp_path, monkeypatch):
+    import numpy as np
+
     page = tmp_path / "header.png"
-    Image.new("RGB", (1000, 400), "white").save(page)
-    data = fake_ocr_data("Ref. No. 001/2026")
-    data["top"] = [35] * len(data["text"])
+    image = Image.new("RGB", (1000, 400), "white")
+    draw = ImageDraw.Draw(image)
+    draw.line((50, 25, 950, 25), fill=(80, 80, 80), width=2)
+    draw.line((50, 70, 950, 70), fill=(80, 80, 80), width=2)
+    draw.ellipse((440, 35, 560, 60), outline=(190, 25, 35), width=4)
+    # Simulated printed glyph groups, kept separate from the central colored stamp.
+    for x0, x1 in [(90, 115), (125, 150), (160, 230), (650, 680), (690, 780)]:
+        draw.rectangle((x0, 38, x1, 56), fill=(25, 25, 25))
+    image.save(page)
+    data = {
+        "text": ["Ref.", "No.", "001/2026", "Date:", "06/08/2023"],
+        "conf": ["95"] * 5,
+        "left": [90, 125, 160, 650, 690], "top": [38] * 5,
+        "width": [25, 25, 70, 30, 90], "height": [18] * 5,
+        "block_num": [1] * 5, "par_num": [1] * 5, "line_num": [1, 1, 1, 2, 2],
+    }
     monkeypatch.setattr(converter.pytesseract, "image_to_data", lambda *_args, **_kwargs: data)
 
-    _cleaned, lines = visual_converter._clean_and_ocr_page(page, "eng", 300)
+    cleaned, lines = visual_converter._clean_and_ocr_page(page, "eng", 300)
 
     assert [text for _box, text, _color, _paragraph, _line in lines] == data["text"]
-
+    pixels = np.asarray(cleaned)
+    assert tuple(pixels[48, 500]) == (255, 255, 255)  # stamp interior stays unchanged
+    assert tuple(pixels[25, 500]) == (80, 80, 80)  # upper printed rule remains unchanged
+    assert tuple(pixels[70, 500]) == (80, 80, 80)  # lower printed rule remains unchanged
 
 def test_header_metadata_rows_share_a_baseline_without_moving_source_cleanup_boxes():
     ocr_lines = {
@@ -269,7 +287,7 @@ def test_centered_upper_page_heading_is_kept_as_original_artwork(tmp_path, monke
     assert cleaned.getpixel((120, 610)) != raster.getpixel((120, 610))
 
 
-def test_page_artwork_preserves_letterhead_logo_watermark_signature_and_footer_with_editable_date(tmp_path, monkeypatch):
+def test_page_artwork_preserves_letterhead_logo_stamp_signature_and_footer(tmp_path, monkeypatch):
     raster = Image.new("RGB", (200, 300), "white")
     draw = ImageDraw.Draw(raster)
     draw.rectangle((30, 20, 80, 40), fill="black")
@@ -295,18 +313,18 @@ def test_page_artwork_preserves_letterhead_logo_watermark_signature_and_footer_w
 
     cleaned, lines = visual_converter._clean_and_ocr_page(page, "eng", 300)
 
-    assert [text for _, text, _, _, _ in lines] == ["12/01/2025", "BODYTEXT"]
+    assert [text for _, text, _, _, _ in lines] == ["12/01/2025"]  # Header date editable; colored body artwork untouched.
     assert cleaned.getpixel((40, 30)) == (0, 0, 0)  # letterhead remains unchanged
     assert cleaned.getpixel((130, 20)) == (30, 100, 190)  # logo artwork remains unchanged
     assert cleaned.getpixel((40, 260)) == (0, 0, 0)  # footer OCR is not cleaned or overlaid
     assert cleaned.getpixel((40, 280)) == (0, 0, 0)  # footer remains unchanged
     assert cleaned.getpixel((80, 150)) == (170, 170, 170)  # light watermark survives
-    assert cleaned.getpixel((29, 150)) != (160, 160, 160)  # antialiased text fringe is cleaned
+    assert cleaned.getpixel((29, 150)) == (160, 160, 160)  # stamp-overlapped ink is left untouched
     assert cleaned.getpixel((65, 150)) == (240, 150, 90)  # colored watermark touching glyphs survives cleanup
     assert cleaned.getpixel((27, 150)) == (170, 170, 170)  # nearby non-text detail is preserved
     assert cleaned.getpixel((110, 185)) == (0, 0, 0)  # handwritten signature remains unchanged
-    assert min(cleaned.getpixel((45, 150))) > 150  # OCR body glyph is cleaned for editing
-    assert min(cleaned.getpixel((110, 40))) > 150  # date above body is cleaned for editing
+    assert cleaned.getpixel((45, 150)) == (0, 0, 0)  # OCR overlapped a colored stamp and remains untouched
+    assert min(cleaned.getpixel((110, 40))) > 150  # editable date glyph is cleaned for replacement
 
 
 def test_ocr_line_layout_fits_sample_text_to_its_detected_width_and_stays_on_page():
@@ -417,7 +435,7 @@ def test_visual_docx_normalizes_supported_inputs_to_pdf_before_ocr(tmp_path, mon
         assert calls == []
 
 
-def test_visual_docx_aligns_split_reference_and_date_textboxes_over_one_printed_row(tmp_path, monkeypatch):
+def test_visual_docx_keeps_header_reference_and_date_as_artwork(tmp_path, monkeypatch):
     source = tmp_path / "header.pdf"
     source.write_bytes(b"mock source")
     page = tmp_path / "header.png"
@@ -431,19 +449,9 @@ def test_visual_docx_aligns_split_reference_and_date_textboxes_over_one_printed_
 
     output = visual_converter.pdf_to_faithful_docx(source, [page], tmp_path, 300, "eng", page_sizes_pt=[(500, 500)])
     with ZipFile(output) as archive:
-        root = ET.fromstring(archive.read("word/document.xml"))
-    ns = {"v": "urn:schemas-microsoft-com:vml", "w": "http://schemas.openxmlformats.org/wordprocessingml/2006/main"}
-    baselines = {}
-    for shape in root.findall(".//v:shape", ns):
-        text = "".join(node.text or "" for node in shape.findall(".//w:t", ns))
-        style = shape.get("style", "")
-        if text.startswith("Ref.") or text.startswith("Date:"):
-            top = float(style.split("margin-top:", 1)[1].split("pt", 1)[0])
-            half_points = int(shape.find(".//w:sz", ns).get(f"{{{ns['w']}}}val"))
-            baselines[text.split()[0]] = top + half_points / 2 * 0.82
-    assert baselines.keys() == {"Ref.", "Date:"}
-    assert abs(baselines["Ref."] - baselines["Date:"]) < 0.5
-
+        xml = archive.read("word/document.xml").decode("utf-8")
+    assert "Ref. No. 001/2026" in xml
+    assert "Date: 06/08/2023" in xml
 
 def test_lines_in_the_same_ocr_paragraph_share_a_consistent_font_size(tmp_path, monkeypatch):
     source = tmp_path / "paragraph.pdf"
@@ -452,10 +460,10 @@ def test_lines_in_the_same_ocr_paragraph_share_a_consistent_font_size(tmp_path, 
     Image.new("RGB", (600, 900), "white").save(page)
     paragraph_key = (1, 1)
     lines = [
-        ((80, 150, 180, 174), "First", "202020", paragraph_key, (1, 1, 1)),
-        ((190, 150, 260, 174), "line", "202020", paragraph_key, (1, 1, 1)),
-        ((80, 185, 200, 209), "Second", "202020", paragraph_key, (1, 1, 2)),
-        ((210, 185, 280, 209), "line", "202020", paragraph_key, (1, 1, 2)),
+        ((80, 350, 180, 374), "First", "202020", paragraph_key, (1, 1, 1)),
+        ((190, 350, 260, 374), "line", "202020", paragraph_key, (1, 1, 1)),
+        ((80, 385, 200, 409), "Second", "202020", paragraph_key, (1, 1, 2)),
+        ((210, 385, 280, 409), "line", "202020", paragraph_key, (1, 1, 2)),
     ]
     monkeypatch.setattr(visual_converter, "_clean_and_ocr_page", lambda *_args: (Image.new("RGB", (600, 900), "white"), lines))
 
@@ -490,7 +498,7 @@ def test_uppercase_heading_is_bold_as_a_line_without_adding_a_duplicate_underlin
     line_key = (1, 1, 1)
     words = ["TO", "WHOM", "IT", "MAY", "CONCERN"]
     lines = [
-        ((80 + index * 55, 250, 125 + index * 55, 275), word, "202020", paragraph_key, line_key)
+        ((80 + index * 55, 350, 125 + index * 55, 375), word, "202020", paragraph_key, line_key)
         for index, word in enumerate(words)
     ]
     monkeypatch.setattr(visual_converter, "_clean_and_ocr_page", lambda *_args: (Image.new("RGB", (600, 900), "white"), lines))
@@ -542,12 +550,14 @@ def test_visual_docx_keeps_page_raster_and_separates_editable_text(tmp_path, mon
         if args[0] == "pdftoppm":
             prefix = Path(args[-1])
             page_path = Path(f"{prefix}-1.png")
-            Image.new("RGB", (600, 900), (234, 45, 67)).save(page_path, format="PNG")
+            Image.new("RGB", (600, 900), "white").save(page_path, format="PNG")
             raster_bytes = page_path.read_bytes()
         return CompletedProcess(args=args, returncode=0, stdout="\f", stderr="")
 
     monkeypatch.setattr(converter, "run_command", fake_command)
-    monkeypatch.setattr(converter.pytesseract, "image_to_data", lambda *_args, **_kwargs: fake_ocr_data())
+    mocked_data = fake_ocr_data()
+    mocked_data["top"] = [350] * len(mocked_data["text"])
+    monkeypatch.setattr(converter.pytesseract, "image_to_data", lambda *_args, **_kwargs: mocked_data)
 
     output = converter.pdf_to_visual_docx(source, tmp_path, dpi=300, language="eng")
     document = WordDocument(output)

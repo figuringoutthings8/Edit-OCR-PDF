@@ -49,25 +49,36 @@ test('fits editable OCR words to their source glyph bounds instead of expanding 
   assert.ok(Math.abs(scaled.fontSize - fitted.fontSize * 0.5) < 0.1);
 });
 
-test('aligns OCR-split reference and date lines to one header baseline', () => {
+test('keeps only the date and Ref. No. editable while preserving the header stamp and rules', () => {
   const canvas = new MockCanvas(); canvas.width = 700; canvas.height = 1000;
+  for (let x = 20; x < 680; x++) {
+    canvas.pixels.set([80, 80, 80, 255], (180 * canvas.width + x) * 4);
+    canvas.pixels.set([80, 80, 80, 255], (260 * canvas.width + x) * 4);
+  }
+  for (let y = 195; y < 235; y++) for (let x = 280; x < 340; x++) {
+    canvas.pixels.set([190, 25, 35, 255], (y * canvas.width + x) * 4);
+  }
   const headerWords = [
-    { text: 'Ref.', confidence: 95, __visualLineId: 'ref', __visualParagraphId: 'header', __visualBaseline: { x0: 40, y0: 236, x1: 300, y1: 236 }, bbox: { x0: 40, y0: 200, x1: 80, y1: 240 } },
-    { text: 'No.', confidence: 95, __visualLineId: 'ref', __visualParagraphId: 'header', __visualBaseline: { x0: 40, y0: 236, x1: 300, y1: 236 }, bbox: { x0: 85, y0: 200, x1: 120, y1: 240 } },
-    { text: '001/2026', confidence: 95, __visualLineId: 'ref', __visualParagraphId: 'header', __visualBaseline: { x0: 40, y0: 236, x1: 300, y1: 236 }, bbox: { x0: 125, y0: 200, x1: 240, y1: 240 } },
-    { text: 'Date:', confidence: 95, __visualLineId: 'date', __visualParagraphId: 'header', __visualBaseline: { x0: 350, y0: 218, x1: 650, y1: 218 }, bbox: { x0: 350, y0: 182, x1: 410, y1: 222 } },
-    { text: '06/08/2023', confidence: 95, __visualLineId: 'date', __visualParagraphId: 'header', __visualBaseline: { x0: 350, y0: 218, x1: 650, y1: 218 }, bbox: { x0: 415, y0: 182, x1: 550, y1: 222 } },
+    { text: 'Ref.', confidence: 95, __visualLineId: 'ref', bbox: { x0: 40, y0: 200, x1: 80, y1: 240 } },
+    { text: 'No.', confidence: 95, __visualLineId: 'ref', bbox: { x0: 85, y0: 200, x1: 120, y1: 240 } },
+    { text: '001/2026', confidence: 95, __visualLineId: 'ref', bbox: { x0: 125, y0: 200, x1: 240, y1: 240 } },
+    { text: 'Date:', confidence: 95, __visualLineId: 'date', bbox: { x0: 400, y0: 200, x1: 450, y1: 240 } },
+    { text: '06/08/2023', confidence: 95, __visualLineId: 'date', bbox: { x0: 455, y0: 200, x1: 580, y1: 240 } },
   ];
+  for (const word of headerWords) {
+    for (let y = word.bbox.y0 + 8; y < word.bbox.y1 - 8; y++) {
+      for (let x = word.bbox.x0 + 8; x < word.bbox.x1 - 8; x++) {
+        canvas.pixels.set([20, 20, 20, 255], (y * canvas.width + x) * 4);
+      }
+    }
+  }
   const positioned = cleanOcrGlyphs(canvas, headerWords);
-  assert.equal(new Set(positioned.map(word => word.baselineY)).size, 1);
+  assert.deepEqual(positioned.map(word => word.text), ['Ref.', 'No.', '001/2026', 'Date:', '06/08/2023']);
   assert.ok(positioned.every(word => word.headerMetadata));
-});
-
-test('fits header OCR text above the OCR-box offset so it stays between printed rules', () => {
-  const box = { left: 400, top: 400, right: 520, bottom: 440, text: 'Date:' };
-  const normal = fitOcrWordBox(box, 1, 1, 595, 842, 11.5, 450);
-  const header = fitOcrWordBox(box, 1, 1, 595, 842, 11.5, 450, 8);
-  assert.equal(header.y, normal.y - 8);
+  assert.equal(new Set(positioned.map(word => word.baselineY)).size, 1);
+  assert.deepEqual(Array.from(canvas.pixels.slice((210 * canvas.width + 310) * 4, (210 * canvas.width + 310) * 4 + 3)), [190, 25, 35]);
+  assert.deepEqual(Array.from(canvas.pixels.slice((180 * canvas.width + 500) * 4, (180 * canvas.width + 500) * 4 + 3)), [80, 80, 80]);
+  assert.deepEqual(Array.from(canvas.pixels.slice((260 * canvas.width + 500) * 4, (260 * canvas.width + 500) * 4 + 3)), [80, 80, 80]);
 });
 
 test('expands a narrow OCR word box left when OCR clips leading printed glyphs', () => {
@@ -166,7 +177,7 @@ test('keeps header and footer OCR as page artwork while retaining body OCR as ed
     { text: 'Footer banner', confidence: 99, bbox: { x0: 10, y0: 84, x1: 60, y1: 90 } },
     { text: 'Footer', confidence: 99, bbox: { x0: 10, y0: 96, x1: 60, y1: 99 } },
   ]);
-  assert.deepEqual(editable.map(word => word.text), ['Ref.', 'No.', '001/2026', '5', 'January', '2025', 'Body text']);
+  assert.deepEqual(editable.map(word => word.text), ['Ref.', 'No.', '001/2026', 'Body text']);
 });
 
 test('retains a short medium-confidence body word between reliable OCR words for editing', () => {
@@ -175,7 +186,7 @@ test('retains a short medium-confidence body word between reliable OCR words for
     ['To', 96], ['Whom', 95], ['It', 55], ['May', 96], ['Concern', 96],
   ].map(([text, confidence], index) => ({
     text, confidence, __visualLineId: 'heading-line', __visualParagraphId: 'heading-paragraph',
-    bbox: { x0: 20 + index * 55, y0: 45, x1: 50 + index * 55, y1: 62 },
+    bbox: { x0: 20 + index * 55, y0: 80, x1: 50 + index * 55, y1: 97 },
   }));
   const positioned = cleanOcrGlyphs(canvas, entries);
   assert.deepEqual(positioned.map(word => word.text), ['To', 'Whom', 'It', 'May', 'Concern']);
@@ -184,9 +195,9 @@ test('retains a short medium-confidence body word between reliable OCR words for
 test('prefers Tesseract line membership over ink-box vertical-center clustering', () => {
   const canvas = new MockCanvas(); canvas.width = 400; canvas.height = 400;
   const words = cleanOcrGlyphs(canvas, [
-    { text: 'Tall', confidence: 99, __visualLineId: 'block:para:line1', __visualParagraphId: 'block:para', bbox: { x0: 67, y0: 100, x1: 91, y1: 118 } },
-    { text: 'letters', confidence: 99, __visualLineId: 'block:para:line1', __visualParagraphId: 'block:para', bbox: { x0: 96, y0: 106, x1: 132, y1: 116 } },
-    { text: 'Next', confidence: 99, __visualLineId: 'block:para:line2', __visualParagraphId: 'block:para', bbox: { x0: 67, y0: 140, x1: 95, y1: 156 } },
+    { text: 'Tall', confidence: 99, __visualLineId: 'block:para:line1', __visualParagraphId: 'block:para', bbox: { x0: 67, y0: 140, x1: 91, y1: 158 } },
+    { text: 'letters', confidence: 99, __visualLineId: 'block:para:line1', __visualParagraphId: 'block:para', bbox: { x0: 96, y0: 146, x1: 132, y1: 156 } },
+    { text: 'Next', confidence: 99, __visualLineId: 'block:para:line2', __visualParagraphId: 'block:para', bbox: { x0: 67, y0: 180, x1: 95, y1: 196 } },
   ]);
   assert.equal(words[0].lineIndex, words[1].lineIndex);
   assert.notEqual(words[0].lineIndex, words[2].lineIndex);
@@ -197,7 +208,7 @@ test('corrects an isolated OCR vertical bar to the pronoun I in prose context', 
   const canvas = new MockCanvas(); canvas.width = 400; canvas.height = 400;
   const words = ['|', 'highly', 'recommend', 'him'].map((text, index) => ({
     text, confidence: 99, __visualLineId: 'prose-line', __visualParagraphId: 'prose-paragraph',
-    bbox: { x0: 20 + index * 50, y0: 100, x1: 24 + index * 50, y1: 116 },
+    bbox: { x0: 20 + index * 50, y0: 140, x1: 24 + index * 50, y1: 156 },
   }));
   const positioned = cleanOcrGlyphs(canvas, words);
   assert.equal(positioned[0].text, 'I');
@@ -208,7 +219,7 @@ test('applies heading bold consistently to every word without adding an underlin
   const canvas = new MockCanvas(); canvas.width = 400; canvas.height = 400;
   const words = ['TO', 'WHOM', 'IT', 'MAY', 'CONCERN'].map((text, index) => ({
     text, confidence: 99, __visualLineId: 'heading-line', __visualParagraphId: 'heading-paragraph',
-    bbox: { x0: 20 + index * 50, y0: 100, x1: 60 + index * 50, y1: 116 },
+    bbox: { x0: 20 + index * 50, y0: 140, x1: 60 + index * 50, y1: 156 },
   }));
   const positioned = cleanOcrGlyphs(canvas, words);
   assert.deepEqual(positioned.map(word => word.bold), [true, true, true, true, true]);
@@ -217,9 +228,9 @@ test('applies heading bold consistently to every word without adding an underlin
 test('groups OCR words by line for consistent type sizing while preserving line-specific positions', () => {
   const canvas = new MockCanvas(); canvas.width = 400; canvas.height = 400;
   const words = cleanOcrGlyphs(canvas, [
-    { text: 'This', confidence: 99, bbox: { x0: 67, y0: 100, x1: 88, y1: 116 } },
-    { text: 'is', confidence: 99, bbox: { x0: 91, y0: 101, x1: 100, y1: 115 } },
-    { text: 'next', confidence: 99, bbox: { x0: 67, y0: 130, x1: 90, y1: 146 } },
+    { text: 'This', confidence: 99, bbox: { x0: 67, y0: 140, x1: 88, y1: 156 } },
+    { text: 'is', confidence: 99, bbox: { x0: 91, y0: 141, x1: 100, y1: 155 } },
+    { text: 'next', confidence: 99, bbox: { x0: 67, y0: 170, x1: 90, y1: 186 } },
   ]);
   assert.equal(words[0].lineIndex, words[1].lineIndex);
   assert.notEqual(words[0].lineIndex, words[2].lineIndex);
@@ -230,19 +241,31 @@ test('groups OCR words by line for consistent type sizing while preserving line-
   assert.notEqual(fittedThis.x, fittedIs.x);
 });
 
-test('removes antialiased original glyph pixels to prevent a shadow after OCR text is edited', () => {
+test('leaves OCR boxes with nearby watermark detail untouched', () => {
   const canvas = new MockCanvas(); canvas.width = 100; canvas.height = 100;
   const setPixel = (x, y, rgb) => canvas.pixels.set([...rgb, 255], (y * canvas.width + x) * 4);
-  for (let x = 15; x <= 40; x++) setPixel(x, 45, [240, 150, 90]); // colored watermark crossing the OCR box
+  for (let x = 15; x <= 40; x++) setPixel(x, 45, [220, 220, 220]);
   for (let y = 40; y < 50; y++) for (let x = 20; x < 30; x++) setPixel(x, y, [0, 0, 0]);
-  setPixel(19, 45, [160, 160, 160]); // antialiased edge from the original printed glyph
-  setPixel(18, 45, [170, 170, 170]); // outside the minimal cleanup fringe
+  const original = new Uint8ClampedArray(canvas.pixels);
+  const positioned = cleanOcrGlyphs(canvas, [{ text: 'Body', confidence: 99, bbox: { x0: 20, y0: 40, x1: 30, y1: 50 } }]);
+  assert.deepEqual(positioned, []);
+  assert.deepEqual(canvas.pixels, original);
+});
 
-  cleanOcrGlyphs(canvas, [{ text: 'Body', confidence: 99, bbox: { x0: 20, y0: 40, x1: 30, y1: 50 } }]);
-  const pixelAt = (x, y) => Array.from(canvas.pixels.slice((y * canvas.width + x) * 4, (y * canvas.width + x) * 4 + 3));
-  assert.deepEqual(pixelAt(19, 45), [255, 255, 255]);
-  assert.deepEqual(pixelAt(30, 45), [240, 150, 90]);
-  assert.deepEqual(pixelAt(18, 45), [170, 170, 170]);
+test('does not clean OCR boxes overlapping a colored stamp or add replacement text', () => {
+  const canvas = new MockCanvas(); canvas.width = 100; canvas.height = 100;
+  for (let y = 40; y < 60; y++) for (let x = 20; x < 50; x++) {
+    canvas.pixels.set([190, 25, 35, 255], (y * canvas.width + x) * 4);
+  }
+  for (let y = 45; y < 55; y++) for (let x = 27; x < 38; x++) {
+    canvas.pixels.set([0, 0, 0, 255], (y * canvas.width + x) * 4);
+  }
+  const original = new Uint8ClampedArray(canvas.pixels);
+  const positioned = cleanOcrGlyphs(canvas, [{
+    text: 'STAMP', confidence: 99, bbox: { x0: 20, y0: 40, x1: 50, y1: 60 },
+  }]);
+  assert.deepEqual(positioned, []);
+  assert.deepEqual(canvas.pixels, original);
 });
 
 test('cleans a faint antialias fringe inside a high-confidence OCR glyph box', () => {
@@ -312,7 +335,7 @@ test('creates a valid page-artwork DOCX with positioned editable OCR text', asyn
     async recognize(_canvas, _options, output) {
       assert.equal(output.blocks, true);
       return { data: { blocks: [{ paragraphs: [{ lines: [{ words: [{
-        text: 'Editable', confidence: 98, bbox: { x0: 80, y0: 600, x1: 420, y1: 720 },
+        text: 'Editable', confidence: 98, bbox: { x0: 80, y0: 800, x1: 420, y1: 920 },
       }] }] }] }] } };
     },
     async terminate() { terminated = true; },

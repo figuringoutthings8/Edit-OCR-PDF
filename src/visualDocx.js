@@ -143,6 +143,42 @@ export function fitOcrWordBox(box, renderScale, pageScale, pageWidthPt, pageHeig
 const DATE_LINE_RE = /(?:\b\d{1,2}[./-]\d{1,2}[./-]\d{2,4}\b|\b\d{4}[./-]\d{1,2}[./-]\d{1,2}\b|\b(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\b.*\b\d{1,4}\b|\b\d{1,4}\b.*\b(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\b)/i;
 const HEADER_METADATA_RE = /\b(?:ref(?:erence)?|date)\b/i;
 
+function hasChromaticInkInBox(pixels, width, height, box) {
+  const left = Math.max(0, Math.floor(box.x0)); const top = Math.max(0, Math.floor(box.y0));
+  const right = Math.min(width, Math.ceil(box.x1)); const bottom = Math.min(height, Math.ceil(box.y1));
+  let colored = 0; let sampled = 0;
+  for (let y = top; y < bottom; y++) for (let x = left; x < right; x++) {
+    const i = (y * width + x) * 4;
+    const max = Math.max(pixels[i], pixels[i + 1], pixels[i + 2]);
+    const min = Math.min(pixels[i], pixels[i + 1], pixels[i + 2]);
+    sampled++;
+    if (max - min >= 34 && max - min > max * 0.16) colored++;
+  }
+  return sampled > 0 && colored >= 3 && colored / sampled >= 0.005;
+}
+
+function hasProtectedArtwork(pixels, width, height, box) {
+  const x0 = Math.max(0, Math.floor(box.x0)); const y0 = Math.max(0, Math.floor(box.y0));
+  const x1 = Math.min(width, Math.ceil(box.x1)); const y1 = Math.min(height, Math.ceil(box.y1));
+  const left = Math.max(0, x0 - 6); const top = Math.max(0, y0 - 6);
+  const right = Math.min(width, x1 + 6); const bottom = Math.min(height, y1 + 6);
+  let colored = 0; let sampled = 0; const neutralRingGray = [];
+  for (let y = top; y < bottom; y++) for (let x = left; x < right; x++) {
+    const i = (y * width + x) * 4;
+    const max = Math.max(pixels[i], pixels[i + 1], pixels[i + 2]);
+    const min = Math.min(pixels[i], pixels[i + 1], pixels[i + 2]);
+    const chroma = max - min; sampled++;
+    if (chroma >= 34 && chroma > max * 0.16) colored++;
+    const inBox = x >= x0 && x < x1 && y >= y0 && y < y1;
+    const gray = (pixels[i] + pixels[i + 1] + pixels[i + 2]) / 3;
+    if (!inBox && chroma <= 28 && gray >= 100) neutralRingGray.push(gray);
+  }
+  const ringSpread = neutralRingGray.length >= 3
+    ? Math.max(...neutralRingGray) - Math.min(...neutralRingGray)
+    : 0;
+  return (sampled > 0 && colored >= 3 && colored / sampled >= 0.005) || ringSpread >= 18;
+}
+
 export function cleanOcrGlyphs(canvas, words) {
   const context = canvas.getContext('2d', { willReadFrequently: true });
   const { width, height } = canvas;
@@ -180,6 +216,16 @@ export function cleanOcrGlyphs(canvas, words) {
       row.height = Math.max(row.height || 0, wordHeight);
     }
   }
+  const artworkProtectedWords = new Set();
+  rows.forEach(row => {
+    const x0 = Math.min(...row.words.map(word => word.bbox.x0));
+    const y0 = Math.min(...row.words.map(word => word.bbox.y0));
+    const x1 = Math.max(...row.words.map(word => word.bbox.x1));
+    const y1 = Math.max(...row.words.map(word => word.bbox.y1));
+    if (hasProtectedArtwork(original, width, height, { x0, y0, x1, y1 })) {
+      row.words.forEach(word => artworkProtectedWords.add(word));
+    }
+  });
   rows.forEach(row => {
     const orderedWords = row.words.sort((a, b) => a.bbox.x0 - b.bbox.x0);
     const strongWords = orderedWords.filter(word => (Number(word.confidence) || 0) >= 75);
@@ -249,10 +295,17 @@ export function cleanOcrGlyphs(canvas, words) {
       headerRows.forEach(row => row.words.forEach(word => baselineByWord.set(word, sharedHeaderBaseline)));
     }
   }
-  // Preserve letterhead, logos, watermarks, signatures, and footer details as raster artwork.
-  const accepted = candidates.filter(word => headerMetadataWords.has(word)
-    || (dateWords.has(word) && word.bbox.y0 <= height * 0.22)
-    || (word.bbox.y0 >= height * 0.16 && word.bbox.y1 <= height * 0.85));
+  // Leave the header image intact except for accurately labeled date/reference words.
+  // The lower signature/footer band and body-adjacent artwork remain source pixels.
+  const accepted = candidates.filter(word => {
+    const isHeaderMetadata = headerMetadataWords.has(word)
+      || (dateWords.has(word) && word.bbox.y0 <= height * 0.22);
+    if (isHeaderMetadata && word.bbox.y0 <= height * 0.22) {
+      return !hasChromaticInkInBox(original, width, height, word.bbox);
+    }
+    return word.bbox.y0 >= height * 0.30 && word.bbox.y1 <= height * 0.75
+      && !artworkProtectedWords.has(word);
+  });
   const positioned = [];
   for (const word of accepted) {
     const { x0, y0, x1, y1 } = word.bbox;

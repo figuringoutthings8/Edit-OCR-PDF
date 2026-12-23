@@ -198,6 +198,20 @@ test('removes antialiased original glyph pixels to prevent a shadow after OCR te
   assert.deepEqual(pixelAt(18, 45), [170, 170, 170]);
 });
 
+test('cleans a faint antialias fringe inside a high-confidence OCR glyph box', () => {
+  const canvas = new MockCanvas(); canvas.width = 100; canvas.height = 100;
+  for (let i = 0; i < canvas.pixels.length; i += 4) canvas.pixels.set([150, 150, 150, 255], i);
+  for (let y = 42; y < 49; y++) for (let x = 25; x < 31; x++) {
+    canvas.pixels.set([0, 0, 0, 255], (y * canvas.width + x) * 4);
+  }
+  canvas.pixels.set([160, 160, 160, 255], (45 * canvas.width + 22) * 4);
+
+  cleanOcrGlyphs(canvas, [{ text: 'title', confidence: 99, bbox: { x0: 20, y0: 40, x1: 35, y1: 50 } }]);
+
+  const i = (45 * canvas.width + 24) * 4;
+  assert.deepEqual(Array.from(canvas.pixels.slice(i, i + 3)), [150, 150, 150]);
+});
+
 test('creates a valid page-artwork DOCX with positioned editable OCR text', async () => {
   let terminated = false;
   const fakePdf = {

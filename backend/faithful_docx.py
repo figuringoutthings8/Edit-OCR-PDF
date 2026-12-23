@@ -367,6 +367,16 @@ def _clean_and_ocr_page(image_path: Path, language: str, dpi: int):
             core_labels = np.unique(labels[core > 0])
             core_labels = core_labels[core_labels != 0]
             glyphs = np.isin(labels, core_labels)
+            # Include a one-pixel antialias fringe only inside the OCR box; do not expand
+            # into adjacent stamps, signatures, or other page artwork.
+            expanded = cv2.dilate(glyphs.astype(np.uint8), np.ones((3, 3), np.uint8), iterations=3) > 0
+            yy, xx = np.ogrid[top:bottom, left:right]
+            inside_word = (xx >= x0) & (xx < x1) & (yy >= y0) & (yy < y1)
+            pixel_chroma = roi_rgb.max(axis=2) - roi_rgb.min(axis=2)
+            background_chroma = float(np.max(background) - np.min(background))
+            fringe = expanded & inside_word & (pixel_chroma <= 28) & (background_chroma <= 28)
+            fringe &= (np.abs(projection) > 2) & (perpendicular <= np.maximum(30, np.abs(projection) * 0.8))
+            glyphs |= fringe
             mask[top:bottom, left:right] = np.maximum(mask[top:bottom, left:right], glyphs.astype(np.uint8) * 255)
     # Connected-component expansion removes antialiased glyph fringes without a broad dilation
     # that could sweep disconnected watermarks, signatures, stamps, or page rules into the mask.

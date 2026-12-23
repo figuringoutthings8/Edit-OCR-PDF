@@ -260,11 +260,44 @@ export function cleanOcrGlyphs(canvas, words) {
         if (!visited[next] && candidate[next]) { visited[next] = 1; queue.push(next); }
       }
     }
+    // Pull in a limited low-contrast halo only inside the OCR glyph box. This catches
+    // antialias remnants that form a visible shadow, without expanding into neighboring artwork.
+    const strongGlyphs = new Uint8Array(visited);
+    for (let y = top; y < bottom; y++) for (let x = left; x < right; x++) {
+      const local = (y - regionTop) * regionWidth + x - regionLeft;
+      if (strongGlyphs[local]) continue;
+      let touchesGlyph = false;
+      for (let dy = -3; dy <= 3 && !touchesGlyph; dy++) for (let dx = -3; dx <= 3; dx++) {
+        if (Math.max(Math.abs(dx), Math.abs(dy)) > 3 || (!dx && !dy)) continue;
+        const nx = x + dx - regionLeft; const ny = y + dy - regionTop;
+        if (nx >= 0 && nx < regionWidth && ny >= 0 && ny < regionHeight && strongGlyphs[ny * regionWidth + nx]) { touchesGlyph = true; break; }
+      }
+      if (!touchesGlyph) continue;
+      const i = (y * width + x) * 4;
+      if (original[i + 3] < 200) continue;
+      const pixelChroma = Math.max(original[i], original[i + 1], original[i + 2]) - Math.min(original[i], original[i + 1], original[i + 2]);
+      const backgroundChroma = Math.max(...background) - Math.min(...background);
+      if (pixelChroma > 28 || backgroundChroma > 28) continue;
+      const delta = [background[0] - original[i], background[1] - original[i + 1], background[2] - original[i + 2]];
+      const projection = delta.reduce((sum, value, c) => sum + value * direction[c], 0);
+      const perpendicular = Math.sqrt(delta.reduce((sum, value, c) => sum + (value - projection * direction[c]) ** 2, 0));
+      if (Math.abs(projection) > 2 && perpendicular <= Math.max(30, Math.abs(projection) * 0.8)) visited[local] = 1;
+    }
     const ink = [[], [], []];
     for (let index = 0; index < visited.length; index++) if (visited[index]) {
       const x = regionLeft + index % regionWidth; const y = regionTop + Math.floor(index / regionWidth); const i = (y * width + x) * 4;
       for (let c = 0; c < 3; c++) ink[c].push(original[i + c]);
-      for (let c = 0; c < 3; c++) image.data[i + c] = background[c];
+      const localBackground = [[], [], []];
+      for (let dy = -4; dy <= 4; dy++) for (let dx = -4; dx <= 4; dx++) {
+        const nx = x + dx - regionLeft; const ny = y + dy - regionTop;
+        if (nx < 0 || nx >= regionWidth || ny < 0 || ny >= regionHeight) continue;
+        const neighbor = ny * regionWidth + nx;
+        if (visited[neighbor] || candidate[neighbor]) continue;
+        const ni = ((regionTop + ny) * width + regionLeft + nx) * 4;
+        if (original[ni + 3] < 200) continue;
+        for (let c = 0; c < 3; c++) localBackground[c].push(original[ni + c]);
+      }
+      for (let c = 0; c < 3; c++) image.data[i + c] = localBackground[c].length ? median(localBackground[c]) : background[c];
     }
     const color = ink[0].length ? ink.map(channel => Math.round(median(channel)).toString(16).padStart(2, '0')).join('').toUpperCase() : '202020';
     positioned.push({ text: (word.__visualText ?? word.text).trim(), left, top, right, bottom, color: color || '202020', lineIndex: lineIndexByWord.get(word) ?? positioned.length, paragraphIndex: paragraphIndexByWord.get(word) ?? positioned.length, baselineY: baselineByWord.get(word), bold: boldByWord.get(word) ?? false });

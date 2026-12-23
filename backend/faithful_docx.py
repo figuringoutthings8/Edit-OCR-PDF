@@ -25,6 +25,7 @@ DATE_LINE_RE = re.compile(
     r"jul(?:y)?|aug(?:ust)?|sep(?:tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\b)",
     re.IGNORECASE,
 )
+HEADER_METADATA_RE = re.compile(r"\b(?:ref(?:erence)?|date)\b", re.IGNORECASE)
 
 
 def _set_section(section, width, height):
@@ -250,9 +251,10 @@ def _prepare_ocr_image(rgb: np.ndarray) -> Image.Image:
     """Lift contrast for a photographed/faded page without altering its artwork coordinates."""
     gray = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY)
     low, high = np.percentile(gray, (1, 99))
-    if high - low >= 205:
+    contrast_range = high - low
+    if contrast_range < 20 or contrast_range >= 205:
         return Image.fromarray(rgb)
-    stretched = np.clip((gray.astype(np.float32) - low) * (255.0 / max(1.0, high - low)), 0, 255)
+    stretched = np.clip((gray.astype(np.float32) - low) * (255.0 / contrast_range), 0, 255)
     return Image.fromarray(stretched.astype(np.uint8))
 
 
@@ -293,7 +295,8 @@ def _clean_and_ocr_page(image_path: Path, language: str, dpi: int):
         x0 = min(word[0] for word in words); y0 = min(word[1] for word in words)
         x1 = max(word[2] for word in words); y1 = max(word[3] for word in words)
         is_body = y0 >= int(height * 0.16) and y1 <= int(height * 0.94)
-        if not is_body and not DATE_LINE_RE.search(text):
+        is_header_metadata = y0 <= int(height * 0.22) and HEADER_METADATA_RE.search(text)
+        if not is_body and not DATE_LINE_RE.search(text) and not is_header_metadata:
             continue
         word_boxes.extend((word[0], word[1], word[2], word[3]) for word in words)
         # Keep each OCR word at its own source location. This preserves the scan's exact

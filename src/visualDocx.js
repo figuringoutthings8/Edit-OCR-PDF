@@ -105,6 +105,7 @@ export function fitOcrWordBox(box, renderScale, pageScale, pageWidthPt, pageHeig
 }
 
 const DATE_LINE_RE = /(?:\b\d{1,2}[./-]\d{1,2}[./-]\d{2,4}\b|\b\d{4}[./-]\d{1,2}[./-]\d{1,2}\b|\b(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\b.*\b\d{1,4}\b|\b\d{1,4}\b.*\b(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\b)/i;
+const HEADER_METADATA_RE = /\b(?:ref(?:erence)?|date)\b/i;
 
 export function cleanOcrGlyphs(canvas, words) {
   const context = canvas.getContext('2d', { willReadFrequently: true });
@@ -155,6 +156,11 @@ export function cleanOcrGlyphs(canvas, words) {
     row.isBold = text.length >= 6 && text.toUpperCase() === text && /\p{L}/u.test(text);
   });
   const dateWords = new Set(rows.filter(row => DATE_LINE_RE.test(row.words.map(word => word.__visualText ?? word.text).join(' '))).flatMap(row => row.words));
+  const headerMetadataWords = new Set(rows.filter(row => {
+    const top = Math.min(...row.words.map(word => word.bbox.y0));
+    const text = row.words.map(word => word.__visualText ?? word.text).join(' ');
+    return top <= height * 0.22 && HEADER_METADATA_RE.test(text);
+  }).flatMap(row => row.words));
   const lineIndexByWord = new Map();
   const paragraphIndexByWord = new Map();
   const paragraphIndices = new Map();
@@ -176,7 +182,7 @@ export function cleanOcrGlyphs(canvas, words) {
     });
   });
   // Preserve letterhead, logos, watermarks, signatures, and footer details as raster artwork.
-  const accepted = candidates.filter(word => dateWords.has(word) || (word.bbox.y0 >= height * 0.16 && word.bbox.y1 <= height * 0.94));
+  const accepted = candidates.filter(word => dateWords.has(word) || headerMetadataWords.has(word) || (word.bbox.y0 >= height * 0.16 && word.bbox.y1 <= height * 0.94));
   const positioned = [];
   for (const word of accepted) {
     const { x0, y0, x1, y1 } = word.bbox;

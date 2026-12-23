@@ -110,13 +110,16 @@ test('keeps header and footer OCR as page artwork while retaining body OCR as ed
   const canvas = new MockCanvas(); canvas.width = 100; canvas.height = 100;
   const editable = cleanOcrGlyphs(canvas, [
     { text: 'Letterhead', confidence: 99, bbox: { x0: 10, y0: 5, x1: 60, y1: 14 } },
+    { text: 'Ref.', confidence: 99, __visualLineId: 'header-ref', bbox: { x0: 10, y0: 17, x1: 22, y1: 22 } },
+    { text: 'No.', confidence: 99, __visualLineId: 'header-ref', bbox: { x0: 24, y0: 17, x1: 38, y1: 22 } },
+    { text: '001/2026', confidence: 99, __visualLineId: 'header-ref', bbox: { x0: 40, y0: 17, x1: 80, y1: 22 } },
     { text: '5', confidence: 99, bbox: { x0: 10, y0: 24, x1: 16, y1: 32 } },
     { text: 'January', confidence: 99, bbox: { x0: 18, y0: 24, x1: 44, y1: 32 } },
     { text: '2025', confidence: 99, bbox: { x0: 46, y0: 24, x1: 64, y1: 32 } },
     { text: 'Body text', confidence: 99, bbox: { x0: 10, y0: 35, x1: 60, y1: 44 } },
     { text: 'Footer', confidence: 99, bbox: { x0: 10, y0: 96, x1: 60, y1: 99 } },
   ]);
-  assert.deepEqual(editable.map(word => word.text), ['5', 'January', '2025', 'Body text']);
+  assert.deepEqual(editable.map(word => word.text), ['Ref.', 'No.', '001/2026', '5', 'January', '2025', 'Body text']);
 });
 
 test('prefers Tesseract line membership over ink-box vertical-center clustering', () => {

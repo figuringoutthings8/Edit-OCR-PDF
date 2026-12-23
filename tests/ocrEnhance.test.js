@@ -26,3 +26,8 @@ test('leaves a high-contrast page unchanged to protect faint artwork', () => {
   const source = imageDataFromColors(20, 20, [255, 255, 255], [0, 0, 0]);
   assert.equal(enhanceLowContrastOcrPixels(source), null);
 });
+
+test('does not turn a near-uniform page into black pixels', () => {
+  const source = imageDataFromColors(20, 20, [245, 245, 245], [239, 239, 239]);
+  assert.equal(enhanceLowContrastOcrPixels(source), null);
+});

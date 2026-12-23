@@ -27,9 +27,10 @@ export function enhanceLowContrastOcrPixels(imageData) {
   const high = percentile(0.99);
   // Leave already high-contrast pages untouched. Aggressive normalization can erase pale
   // stamps and watermarks; the transformed pixels are strictly an OCR input, not page art.
-  if (high - low >= 205) return null;
+  const contrastRange = high - low;
+  if (contrastRange < 20 || contrastRange >= 205) return null;
 
-  const range = Math.max(1, high - low);
+  const range = contrastRange;
   const enhanced = new Uint8ClampedArray(data.length);
   for (let i = 0; i < pixels; i++) {
     const offset = i * 4;

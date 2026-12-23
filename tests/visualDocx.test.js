@@ -1,9 +1,17 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { unzipSync } from 'fflate';
-import { cleanOcrGlyphs, fitOcrLineFont, fitOcrWordBox, fitParagraphFontCaps, enforceMinimumOcrWordGaps, fitPageToWordLimits, makePositionedPdfDocx, pdfViewportPixelsToPoints } from '../src/visualDocx.js';
+import { cleanOcrGlyphs, fitOcrLineFont, fitOcrWordBox, fitParagraphFontCaps, enforceMinimumOcrWordGaps, fitPageToWordLimits, makePositionedPdfDocx, pdfViewportPixelsToPoints, scoreOcrWordQuality } from '../src/visualDocx.js';
 
 const onePixelPng = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/RZsAAAAASUVORK5CYII=', 'base64');
+
+test('scores OCR confidence by recognized characters, ignoring invalid confidence and punctuation', () => {
+  assert.equal(scoreOcrWordQuality([
+    { text: 'To', confidence: 90 }, { text: 'Whom', confidence: 80 },
+    { text: '!!!', confidence: 100 }, { text: 'noise', confidence: -1 },
+  ]), 83.33333333333333);
+  assert.equal(scoreOcrWordQuality([{ text: '---', confidence: 90 }]), 0);
+});
 
 class MockCanvas {
   constructor() { this.resize(1, 1); }
@@ -18,7 +26,8 @@ class MockCanvas {
   }
   getContext() {
     return {
-      getImageData: () => ({ data: this.pixels }),
+      getImageData: () => ({ data: this.pixels, width: this.width, height: this.height }),
+      createImageData: (width, height) => ({ data: new Uint8ClampedArray(width * height * 4) }),
       putImageData: image => { this.pixels = image.data; },
     };
   }
@@ -210,6 +219,44 @@ test('cleans a faint antialias fringe inside a high-confidence OCR glyph box', (
 
   const i = (45 * canvas.width + 24) * 4;
   assert.deepEqual(Array.from(canvas.pixels.slice(i, i + 3)), [150, 150, 150]);
+});
+
+test('retries contrast enhancement only when raw OCR confidence is low and keeps the better text', async () => {
+  let canvas; let calls = 0;
+  const fakePdf = {
+    numPages: 1,
+    async getPage() {
+      return {
+        getViewport: () => ({ width: 100, height: 100 }),
+        render: () => {
+          for (let i = 0; i < canvas.pixels.length; i += 4) {
+            const value = i < canvas.pixels.length / 10 ? 130 : 170;
+            canvas.pixels.set([value, value, value, 255], i);
+          }
+          return { promise: Promise.resolve() };
+        },
+      };
+    },
+  };
+  const worker = {
+    async recognize() {
+      calls++;
+      const text = calls === 1 ? 'wrod' : 'word';
+      const confidence = calls === 1 ? 62 : 96;
+      return { data: { words: [{ text, confidence, bbox: { x0: 30, y0: 100, x1: 70, y1: 120 } }] } };
+    },
+    async terminate() {},
+  };
+  const blob = await makePositionedPdfDocx({ name: 'faded.pdf' }, () => {}, {
+    pdfDocument: async () => fakePdf,
+    getOcrWorker: async () => worker,
+    createCanvas: () => (canvas = new MockCanvas()),
+  });
+  assert.equal(calls, 2);
+  const archive = unzipSync(new Uint8Array(await blob.arrayBuffer()));
+  const xml = new TextDecoder().decode(archive['word/document.xml']);
+  assert.match(xml, /word/);
+  assert.doesNotMatch(xml, /wrod/);
 });
 
 test('creates a valid page-artwork DOCX with positioned editable OCR text', async () => {

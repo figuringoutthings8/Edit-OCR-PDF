@@ -286,37 +286,110 @@ def _prepare_ocr_image(rgb: np.ndarray) -> Image.Image:
     return Image.fromarray(stretched.astype(np.uint8))
 
 
+def _ocr_quality(data) -> float:
+    """Estimate OCR confidence weighted by the amount of recognized alphanumeric text."""
+    weighted_confidence = 0.0
+    character_count = 0
+    for text, raw_confidence in zip(data.get("text", []), data.get("conf", [])):
+        value = "".join(char for char in str(text) if char.isalnum())
+        try:
+            confidence = float(raw_confidence)
+        except (TypeError, ValueError):
+            continue
+        if not value or not 0 <= confidence <= 100:
+            continue
+        weighted_confidence += confidence * len(value)
+        character_count += len(value)
+    return weighted_confidence / character_count if character_count else 0.0
+
+
+def _metadata_categories(text: str) -> set[str]:
+    categories = set()
+    if re.search(r"\bref(?:erence)?\b", text, re.IGNORECASE):
+        categories.add("reference")
+    if re.search(r"\bdate\b", text, re.IGNORECASE) or DATE_LINE_RE.search(text):
+        categories.add("date")
+    return categories
+
+
+def _ocr_lines(data, y_offset: int = 0, confidence_floor: float = 50.0):
+    lines = {}
+    for i, raw_text in enumerate(data.get("text", [])):
+        text = re.sub(r"\s+", " ", str(raw_text)).strip()
+        try:
+            confidence = float(data["conf"][i])
+            x = int(data["left"][i]); y = int(data["top"][i]) + y_offset
+            w = int(data["width"][i]); h = int(data["height"][i])
+            key = (data["block_num"][i], data["par_num"][i], data["line_num"][i])
+        except (ValueError, TypeError, KeyError, IndexError):
+            continue
+        if not text or confidence < confidence_floor or w <= 0 or h <= 0:
+            continue
+        lines.setdefault(key, []).append((x, y, x + w, y + h, text, confidence))
+    return lines
+
+
 def _clean_and_ocr_page(image_path: Path, language: str, dpi: int):
     rgb = np.asarray(Image.open(image_path).convert("RGB"))
     height, width = rgb.shape[:2]
     try:
+        source_image = Image.fromarray(rgb)
         data = pytesseract.image_to_data(
-            _prepare_ocr_image(rgb), lang=language, output_type=pytesseract.Output.DICT, timeout=180
+            source_image, lang=language, output_type=pytesseract.Output.DICT, timeout=180
         )
+        # Contrast normalization can help faded photos but can also amplify paper texture
+        # enough to break already-readable type. Only keep it when the raw OCR pass is weak.
+        prepared_ocr = _prepare_ocr_image(rgb)
+        if prepared_ocr.mode == "L" and _ocr_quality(data) < 85:
+            enhanced_data = pytesseract.image_to_data(
+                prepared_ocr, lang=language, output_type=pytesseract.Output.DICT, timeout=180
+            )
+            if _ocr_quality(enhanced_data) > _ocr_quality(data) + 1:
+                data = enhanced_data
     except pytesseract.TesseractNotFoundError as exc:
         raise RuntimeError("Tesseract OCR is not installed in the server image.") from exc
     except pytesseract.TesseractError as exc:
         raise RuntimeError("OCR failed while building the editable page. Check the selected language model.") from exc
 
-    line_words = {}
-    for i, raw_text in enumerate(data.get("text", [])):
-        text = re.sub(r"\s+", " ", str(raw_text)).strip()
-        try:
-            confidence = float(data["conf"][i])
-        except (ValueError, TypeError, KeyError):
-            continue
-        x = int(data["left"][i]); y = int(data["top"][i])
-        w = int(data["width"][i]); h = int(data["height"][i])
-        if not text or confidence < 50 or w <= 0 or h <= 0:
-            continue
-        key = (data["block_num"][i], data["par_num"][i], data["line_num"][i])
-        line_words.setdefault(key, []).append((x, y, x + w, y + h, text, confidence))
+    line_words = _ocr_lines(data)
+    # Full-page segmentation often loses pale reference/date characters where a stamp or rule
+    # crosses the header. Re-read only the page's proportional header band with local contrast
+    # enhancement and single-block segmentation; this is OCR-only and never changes page artwork.
+    header_height = max(1, int(height * 0.22))
+    header_gray = cv2.cvtColor(rgb[:header_height], cv2.COLOR_RGB2GRAY)
+    header_ocr = Image.fromarray(cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8)).apply(header_gray))
+    try:
+        header_data = pytesseract.image_to_data(
+            header_ocr, lang=language, output_type=pytesseract.Output.DICT, timeout=180, config="--psm 6"
+        )
+    except pytesseract.TesseractError:
+        header_data = None
+    if header_data:
+        header_lines = _ocr_lines(header_data)
+        metadata_lines = {
+            key: words for key, words in header_lines.items()
+            if _metadata_categories(" ".join(word[4] for word in words))
+        }
+        if metadata_lines:
+            targeted_categories = set().union(*(
+                _metadata_categories(" ".join(word[4] for word in words))
+                for words in metadata_lines.values()
+            ))
+            line_words = {
+                key: words for key, words in line_words.items()
+                if not (
+                    min(word[1] for word in words) <= int(height * 0.22)
+                    and _metadata_categories(" ".join(word[4] for word in words)) & targeted_categories
+                )
+            }
+            for key, words in metadata_lines.items():
+                line_words[("header-pass", *key)] = words
 
     # Keep letterhead, logos, watermarks, signatures, and footer artwork untouched. Recognized
     # body lines and labeled header metadata stay editable; low-confidence artwork noise is skipped.
     editable_words = []
     word_boxes = []
-    for key, all_words in line_words.items():
+    for key, all_words in sorted(line_words.items(), key=lambda item: min(word[1] for word in item[1])):
         words = _select_editable_line_words(all_words, height)
         if not words:
             continue

@@ -59,6 +59,40 @@ def test_ocr_preparation_leaves_near_uniform_pages_unchanged():
     assert np.array_equal(np.asarray(prepared), rgb)
 
 
+def test_ocr_quality_weights_confidence_by_recognized_alphanumeric_characters():
+    data = {"text": ["To", "Whom", "!!!", "noise"], "conf": ["90", "80", "100", "-1"]}
+    assert visual_converter._ocr_quality(data) == pytest.approx(83.3333333333)
+    assert visual_converter._ocr_quality({"text": ["---"], "conf": ["95"]}) == 0
+
+
+def test_ocr_uses_enhanced_copy_only_when_raw_recognition_is_weak(tmp_path, monkeypatch):
+    import numpy as np
+
+    page = tmp_path / "faded.png"
+    pixels = np.full((400, 1000, 3), 170, dtype=np.uint8)
+    pixels[:48] = 130
+    Image.fromarray(pixels).save(page)
+    raw = fake_ocr_data("wrod")
+    raw["conf"] = ["60"]
+    enhanced = fake_ocr_data("word")
+    enhanced["conf"] = ["96"]
+    empty = {key: [] for key in ("text", "conf", "left", "top", "width", "height", "block_num", "par_num", "line_num")}
+    calls = []
+
+    def ocr(image, **kwargs):
+        calls.append((image.mode, kwargs.get("config")))
+        if kwargs.get("config") == "--psm 6":
+            return empty
+        return enhanced if image.mode == "L" else raw
+
+    monkeypatch.setattr(converter.pytesseract, "image_to_data", ocr)
+
+    _cleaned, lines = visual_converter._clean_and_ocr_page(page, "eng", 300)
+
+    assert calls == [("RGB", None), ("L", None), ("L", "--psm 6")]
+    assert [text for _box, text, _color, _paragraph, _line in lines] == ["word"]
+
+
 def test_contextually_clear_short_body_word_is_retained_but_stamp_noise_is_not():
     body = [
         (10, 300, 24, 320, "To", 96),
@@ -92,6 +126,39 @@ def test_header_reference_number_is_included_as_editable_ocr(tmp_path, monkeypat
     _cleaned, lines = visual_converter._clean_and_ocr_page(page, "eng", 300)
 
     assert [text for _box, text, _color, _paragraph, _line in lines] == data["text"]
+
+
+def test_header_region_reocr_recovers_reference_and_date_hidden_by_full_page_layout(tmp_path, monkeypatch):
+    page = tmp_path / "header-stamp.png"
+    Image.new("RGB", (1000, 400), "white").save(page)
+    primary = {
+        "text": ["Ref.", "No.", "001/CAC/86/1312", "Date:", "06/08/2023"],
+        "conf": ["90", "89", "14", "0", "0"],
+        "left": [50, 100, 150, 600, 670], "top": [50] * 5,
+        "width": [40, 40, 140, 50, 100], "height": [20] * 5,
+        "block_num": [1] * 5, "par_num": [1] * 5, "line_num": [1] * 5,
+    }
+    enhanced_header = {
+        "text": ["Ref.", "No.", "001/CAC/86/1312", "Date:", "-", "06/08/2023"],
+        "conf": ["93", "91", "77", "93", "92", "96"],
+        "left": [50, 100, 150, 600, 650, 670], "top": [38, 38, 38, 40, 40, 40],
+        "width": [40, 40, 140, 50, 10, 100], "height": [20] * 6,
+        "block_num": [1] * 6, "par_num": [1] * 6, "line_num": [1, 1, 1, 2, 2, 2],
+    }
+    calls = []
+
+    def ocr(image, **kwargs):
+        calls.append(kwargs.get("config"))
+        return enhanced_header if kwargs.get("config") == "--psm 6" else primary
+
+    monkeypatch.setattr(converter.pytesseract, "image_to_data", ocr)
+
+    _cleaned, lines = visual_converter._clean_and_ocr_page(page, "eng", 300)
+
+    text = [value for _box, value, _color, _paragraph, _line in lines]
+    assert calls == [None, "--psm 6"]
+    assert text[:3] == ["Ref.", "No.", "001/CAC/86/1312"]
+    assert text[-3:] == ["Date:", "-", "06/08/2023"]
 
 
 def test_page_artwork_preserves_letterhead_logo_watermark_signature_and_footer_with_editable_date(tmp_path, monkeypatch):

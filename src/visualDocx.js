@@ -9,6 +9,28 @@ function median(values) {
 
 const PDF_CSS_PIXELS_PER_POINT = 96 / 72;
 
+function correctNarrowWordBoxes(words) {
+  const ordered = [...words].sort((a, b) => a.bbox.x0 - b.bbox.x0);
+  if (ordered.length < 2) return ordered;
+  const lineHeight = Math.max(1, median(ordered.map(word => word.bbox.y1 - word.bbox.y0)));
+  const minimumGap = Math.max(10, lineHeight * 0.12);
+  const gapThreshold = Math.max(18, lineHeight * 0.55);
+  const corrected = [ordered[0]];
+  for (const word of ordered.slice(1)) {
+    const previous = corrected[corrected.length - 1];
+    const gap = word.bbox.x0 - previous.bbox.x1;
+    const expectedWidth = estimatedTextWidthEm(word.text.trim()) * lineHeight + lineHeight * 0.08;
+    const observedWidth = word.bbox.x1 - word.bbox.x0;
+    if (/\p{L}{3,}/u.test(word.text) && gap > gapThreshold && observedWidth < expectedWidth * 0.72) {
+      const leftLimit = previous.bbox.x1 + minimumGap;
+      const x0 = Math.max(leftLimit, word.bbox.x1 - expectedWidth);
+      if (x0 < word.bbox.x0) word.bbox = { ...word.bbox, x0 };
+    }
+    corrected.push(word);
+  }
+  return corrected;
+}
+
 export function scoreOcrWordQuality(words) {
   let weightedConfidence = 0; let characterCount = 0;
   for (const word of words || []) {
@@ -94,7 +116,7 @@ export function fitParagraphFontCaps(lineFontCaps, paragraphByLine) {
   }));
 }
 
-export function fitOcrWordBox(box, renderScale, pageScale, pageWidthPt, pageHeightPt, lineFontSizeCap = null, baselineY = null) {
+export function fitOcrWordBox(box, renderScale, pageScale, pageWidthPt, pageHeightPt, lineFontSizeCap = null, baselineY = null, headerYOffsetPt = 0) {
   const x = Math.min(Math.max(0, pdfViewportPixelsToPoints(box.left / renderScale) * pageScale), Math.max(0, pageWidthPt - 1));
   let y = Math.min(Math.max(0, pdfViewportPixelsToPoints(box.top / renderScale) * pageScale), Math.max(0, pageHeightPt - 1));
   const sourceWidth = Math.max(1, pdfViewportPixelsToPoints((box.right - box.left) / renderScale));
@@ -107,7 +129,9 @@ export function fitOcrWordBox(box, renderScale, pageScale, pageWidthPt, pageHeig
     const baselinePt = pdfViewportPixelsToPoints(baselineY / renderScale) * pageScale;
     // Anchor every word on a Tesseract row to the same baseline rather than aligning
     // mixed-case words by their differing ink-box tops.
-    y = Math.min(Math.max(0, baselinePt - fontSize * 0.82), Math.max(0, pageHeightPt - 1));
+    y = Math.min(Math.max(0, baselinePt - fontSize * 0.82 - headerYOffsetPt), Math.max(0, pageHeightPt - 1));
+  } else if (headerYOffsetPt) {
+    y = Math.max(0, y - headerYOffsetPt);
   }
   const naturalTextWidth = estimatedTextWidthEm(box.text) * fontSize + 0.5 * pageScale;
   const width = Math.max(1, Math.min(pageWidthPt - x, Math.max(sourceWidth * pageScale, naturalTextWidth)));
@@ -126,7 +150,8 @@ export function cleanOcrGlyphs(canvas, words) {
   const original = new Uint8ClampedArray(image.data);
   // Keep a lower-confidence OCR pool so clear short words between reliable body words
   // (for example, a short word in a centered heading) are not silently left as raster art.
-  const candidates = words.filter(word => word.text?.trim() && (Number(word.confidence) || 0) >= 45 && word.bbox);
+  const candidates = words.filter(word => word.text?.trim() && (Number(word.confidence) || 0) >= 45 && word.bbox)
+    .map(word => ({ ...word, bbox: { ...word.bbox } }));
   const rows = [];
   const rowsById = new Map();
   const inferredRows = [];
@@ -170,7 +195,7 @@ export function cleanOcrGlyphs(canvas, words) {
         && orderedWords.slice(0, index).some(previous => (Number(previous.confidence) || 0) >= 75 && previous.bbox.x1 <= word.bbox.x0)
         && orderedWords.slice(index + 1).some(next => (Number(next.confidence) || 0) >= 75 && next.bbox.x0 >= word.bbox.x1);
     }));
-    row.words = orderedWords.filter(word => (Number(word.confidence) || 0) >= 75 || contextualWords.has(word));
+    row.words = correctNarrowWordBoxes(orderedWords.filter(word => (Number(word.confidence) || 0) >= 75 || contextualWords.has(word)));
     const words = row.words;
     if (!words.length) return;
     const alphaWordCount = words.filter(word => /\p{L}/u.test(word.text)).length;
@@ -210,6 +235,20 @@ export function cleanOcrGlyphs(canvas, words) {
       }
     });
   });
+  const headerRows = rows.filter(row => {
+    const top = Math.min(...row.words.map(word => word.bbox.y0));
+    const text = row.words.map(word => word.__visualText ?? word.text).join(' ');
+    return top <= height * 0.22 && (HEADER_METADATA_RE.test(text) || DATE_LINE_RE.test(text));
+  });
+  if (headerRows.length > 1) {
+    const centers = headerRows.map(row => median(row.words.map(word => (word.bbox.y0 + word.bbox.y1) / 2)));
+    const heights = headerRows.flatMap(row => row.words.map(word => word.bbox.y1 - word.bbox.y0));
+    if (Math.max(...centers) - Math.min(...centers) <= Math.max(24, median(heights) * 0.75)) {
+      const headerBaselineSamples = headerRows.flatMap(row => row.words.map(word => baselineByWord.get(word) ?? word.bbox.y1));
+      const sharedHeaderBaseline = median(headerBaselineSamples);
+      headerRows.forEach(row => row.words.forEach(word => baselineByWord.set(word, sharedHeaderBaseline)));
+    }
+  }
   // Preserve letterhead, logos, watermarks, signatures, and footer details as raster artwork.
   const accepted = candidates.filter(word => headerMetadataWords.has(word)
     || (dateWords.has(word) && word.bbox.y0 <= height * 0.22)
@@ -219,6 +258,7 @@ export function cleanOcrGlyphs(canvas, words) {
     const { x0, y0, x1, y1 } = word.bbox;
     const left = Math.max(0, Math.floor(x0)); const top = Math.max(0, Math.floor(y0));
     const right = Math.min(width, Math.ceil(x1)); const bottom = Math.min(height, Math.ceil(y1));
+    const headerMetadata = headerMetadataWords.has(word) || (dateWords.has(word) && y0 <= height * 0.22);
     if (right <= left || bottom <= top) continue;
     const border = [[], [], []]; const pad = 4;
     for (let y = Math.max(0, top - pad); y < Math.min(height, bottom + pad); y++) {
@@ -241,13 +281,13 @@ export function cleanOcrGlyphs(canvas, words) {
       if (Math.max(...delta.map(Math.abs)) > 100) for (let c = 0; c < 3; c++) inkDeltas[c].push(delta[c]);
     }
     if (!inkDeltas[0].length) {
-      positioned.push({ text: (word.__visualText ?? word.text).trim(), left, top, right, bottom, color: '202020', lineIndex: lineIndexByWord.get(word) ?? positioned.length, paragraphIndex: paragraphIndexByWord.get(word) ?? positioned.length, baselineY: baselineByWord.get(word), bold: boldByWord.get(word) ?? false });
+      positioned.push({ text: (word.__visualText ?? word.text).trim(), left, top, right, bottom, color: '202020', lineIndex: lineIndexByWord.get(word) ?? positioned.length, paragraphIndex: paragraphIndexByWord.get(word) ?? positioned.length, baselineY: baselineByWord.get(word), headerMetadata, bold: boldByWord.get(word) ?? false });
       continue;
     }
     const inkVector = inkDeltas.map(median);
     const inkLength = Math.hypot(...inkVector);
     if (inkLength < 1) {
-      positioned.push({ text: (word.__visualText ?? word.text).trim(), left, top, right, bottom, color: '202020', lineIndex: lineIndexByWord.get(word) ?? positioned.length, paragraphIndex: paragraphIndexByWord.get(word) ?? positioned.length, baselineY: baselineByWord.get(word), bold: boldByWord.get(word) ?? false });
+      positioned.push({ text: (word.__visualText ?? word.text).trim(), left, top, right, bottom, color: '202020', lineIndex: lineIndexByWord.get(word) ?? positioned.length, paragraphIndex: paragraphIndexByWord.get(word) ?? positioned.length, baselineY: baselineByWord.get(word), headerMetadata, bold: boldByWord.get(word) ?? false });
       continue;
     }
     const direction = inkVector.map(value => value / inkLength);
@@ -314,7 +354,7 @@ export function cleanOcrGlyphs(canvas, words) {
       for (let c = 0; c < 3; c++) image.data[i + c] = localBackground[c].length ? median(localBackground[c]) : background[c];
     }
     const color = ink[0].length ? ink.map(channel => Math.round(median(channel)).toString(16).padStart(2, '0')).join('').toUpperCase() : '202020';
-    positioned.push({ text: (word.__visualText ?? word.text).trim(), left, top, right, bottom, color: color || '202020', lineIndex: lineIndexByWord.get(word) ?? positioned.length, paragraphIndex: paragraphIndexByWord.get(word) ?? positioned.length, baselineY: baselineByWord.get(word), bold: boldByWord.get(word) ?? false });
+    positioned.push({ text: (word.__visualText ?? word.text).trim(), left, top, right, bottom, color: color || '202020', lineIndex: lineIndexByWord.get(word) ?? positioned.length, paragraphIndex: paragraphIndexByWord.get(word) ?? positioned.length, baselineY: baselineByWord.get(word), headerMetadata, bold: boldByWord.get(word) ?? false });
   }
   context.putImageData(image, 0, 0);
   return positioned;
@@ -394,7 +434,10 @@ export async function makePositionedPdfDocx(file, onProgress, {
       const paragraphAdjustedFontCaps = fitParagraphFontCaps(lineFontCaps, paragraphByLine);
       const fittedByBox = new Map();
       for (const [lineIndex, words] of wordsByLine) {
-        const fitted = words.map(box => fitOcrWordBox(box, scale, pageScale, pageWidthPt, pageHeightPt, paragraphAdjustedFontCaps.get(lineIndex), box.baselineY));
+        const fitted = words.map(box => fitOcrWordBox(
+          box, scale, pageScale, pageWidthPt, pageHeightPt, paragraphAdjustedFontCaps.get(lineIndex),
+          box.baselineY, box.headerMetadata ? 8 : 0,
+        ));
         const spaced = enforceMinimumOcrWordGaps(words, fitted, pageWidthPt);
         words.forEach((box, wordIndex) => fittedByBox.set(box, spaced[wordIndex]));
       }

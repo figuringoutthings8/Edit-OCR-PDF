@@ -245,15 +245,32 @@ test('groups OCR words by line for consistent type sizing while preserving line-
   assert.notEqual(fittedThis.x, fittedIs.x);
 });
 
-test('leaves OCR boxes with nearby watermark detail untouched', () => {
+test('keeps nearby light grayscale watermark artwork while still making scanned body text editable', () => {
   const canvas = new MockCanvas(); canvas.width = 100; canvas.height = 100;
   const setPixel = (x, y, rgb) => canvas.pixels.set([...rgb, 255], (y * canvas.width + x) * 4);
   for (let x = 15; x <= 40; x++) setPixel(x, 45, [220, 220, 220]);
   for (let y = 40; y < 50; y++) for (let x = 20; x < 30; x++) setPixel(x, y, [0, 0, 0]);
-  const original = new Uint8ClampedArray(canvas.pixels);
   const positioned = cleanOcrGlyphs(canvas, [{ text: 'Body', confidence: 99, bbox: { x0: 20, y0: 40, x1: 30, y1: 50 } }]);
+  assert.deepEqual(positioned.map(word => word.text), ['Body']);
+  assert.equal(canvas.pixels[(45 * canvas.width + 17) * 4], 220);
+  assert.equal(canvas.pixels[(45 * canvas.width + 38) * 4], 220);
+});
+
+test('keeps body OCR editable against wide grayscale scan shading', () => {
+  const canvas = new MockCanvas(); canvas.width = 120; canvas.height = 100;
+  for (let y = 0; y < canvas.height; y++) for (let x = 0; x < canvas.width; x++) {
+    const shade = 205 + ((x * 7 + y * 3) % 50);
+    canvas.pixels.set([shade, shade, shade, 255], (y * canvas.width + x) * 4);
+  }
+  const positioned = cleanOcrGlyphs(canvas, [{ text: 'certified body text', confidence: 99, bbox: { x0: 15, y0: 35, x1: 105, y1: 48 } }]);
+  assert.deepEqual(positioned.map(word => word.text), ['certified body text']);
+});
+
+test('still protects near-black pen artwork immediately beside an OCR line', () => {
+  const canvas = new MockCanvas(); canvas.width = 100; canvas.height = 100;
+  for (let x = 14; x < 38; x++) canvas.pixels.set([35, 35, 35, 255], (39 * canvas.width + x) * 4);
+  const positioned = cleanOcrGlyphs(canvas, [{ text: 'Body', confidence: 99, bbox: { x0: 20, y0: 45, x1: 32, y1: 55 } }]);
   assert.deepEqual(positioned, []);
-  assert.deepEqual(canvas.pixels, original);
 });
 
 test('does not clean OCR boxes overlapping a colored stamp or add replacement text', () => {

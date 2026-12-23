@@ -267,16 +267,22 @@ def _line_overlaps_protected_artwork(rgb: np.ndarray, words) -> bool:
     chroma = patch.max(axis=2) - patch.min(axis=2)
     if int(np.count_nonzero(chroma >= 34)) >= 3 and float(np.mean(chroma >= 34)) >= 0.005:
         return True
-    # Faint grayscale seals/watermarks and black pen strokes are often connected to OCR
-    # boxes only by low-contrast edges. Inspect the surrounding ring and conservatively keep
-    # any line whose context contains substantial neutral ink.
+    # Faint grayscale artwork is preserved by the page raster and should not suppress OCR
+    # for an entire body line. Inspect the surrounding ring only for concentrated near-black
+    # pen ink that is likely to be damaged by glyph cleanup.
     ring = np.ones(chroma.shape, dtype=bool)
-    ring[max(0, y0 - top):min(bottom - top, y1 - top), max(0, x0 - left):min(right - left, x1 - left)] = False
+    # OCR boxes are tight to visible ink, so ignore a one-pixel edge halo to avoid
+    # interpreting the printed glyph's own antialiased boundary as separate pen artwork.
+    ring[max(0, y0 - top - 1):min(bottom - top, y1 - top + 1), max(0, x0 - left - 1):min(right - left, x1 - left + 1)] = False
     gray = patch.mean(axis=2)
-    ring_gray = gray[ring & (chroma <= 28) & (gray >= 100)]
-    if ring_gray.size < 3:
-        return False
-    return float(np.max(ring_gray) - np.min(ring_gray)) >= 18
+    ring_neutral = ring & (chroma <= 28)
+    # Scanned paper can vary by well over 18 grayscale levels within a single OCR line;
+    # using the full range mistakes page texture and shadows for stamps/watermarks and
+    # silently rejects every body line. Protect only concentrated near-black pen/artwork
+    # in the immediate ring; faint grayscale artwork remains on the untouched page raster.
+    ring_pixels = int(np.count_nonzero(ring_neutral))
+    dark_ring_pixels = int(np.count_nonzero(ring_neutral & (gray <= 100)))
+    return dark_ring_pixels >= max(24, int(np.ceil(ring_pixels * 0.015)))
 
 
 def _select_editable_line_words(words, page_height: int):

@@ -7,6 +7,12 @@ function median(values) {
   return values[Math.floor(values.length / 2)];
 }
 
+function lowerQuartile(values) {
+  if (!values.length) return 255;
+  values.sort((a, b) => a - b);
+  return values[Math.floor((values.length - 1) * 0.25)];
+}
+
 const PDF_CSS_PIXELS_PER_POINT = 96 / 72;
 
 function correctNarrowWordBoxes(words) {
@@ -162,21 +168,24 @@ function hasProtectedArtwork(pixels, width, height, box) {
   const x1 = Math.min(width, Math.ceil(box.x1)); const y1 = Math.min(height, Math.ceil(box.y1));
   const left = Math.max(0, x0 - 6); const top = Math.max(0, y0 - 6);
   const right = Math.min(width, x1 + 6); const bottom = Math.min(height, y1 + 6);
-  let colored = 0; let sampled = 0; const neutralRingGray = [];
+  let colored = 0; let sampled = 0; let ringNeutral = 0; let darkRingNeutral = 0;
   for (let y = top; y < bottom; y++) for (let x = left; x < right; x++) {
     const i = (y * width + x) * 4;
     const max = Math.max(pixels[i], pixels[i + 1], pixels[i + 2]);
     const min = Math.min(pixels[i], pixels[i + 1], pixels[i + 2]);
     const chroma = max - min; sampled++;
     if (chroma >= 34 && chroma > max * 0.16) colored++;
-    const inBox = x >= x0 && x < x1 && y >= y0 && y < y1;
+    const inBoxOrInkFringe = x >= x0 - 1 && x < x1 + 1 && y >= y0 - 1 && y < y1 + 1;
     const gray = (pixels[i] + pixels[i + 1] + pixels[i + 2]) / 3;
-    if (!inBox && chroma <= 28 && gray >= 100) neutralRingGray.push(gray);
+    if (!inBoxOrInkFringe && chroma <= 28) {
+      ringNeutral++;
+      if (gray <= 100) darkRingNeutral++;
+    }
   }
-  const ringSpread = neutralRingGray.length >= 3
-    ? Math.max(...neutralRingGray) - Math.min(...neutralRingGray)
-    : 0;
-  return (sampled > 0 && colored >= 3 && colored / sampled >= 0.005) || ringSpread >= 18;
+  // Paper grain and scan shadows create wide grayscale ranges around nearly every word.
+  // Only a concentrated near-black ring signal is strong enough to indicate nearby pen ink.
+  const darkInkNearby = darkRingNeutral >= Math.max(24, Math.ceil(ringNeutral * 0.015));
+  return (sampled > 0 && colored >= 3 && colored / sampled >= 0.005) || darkInkNearby;
 }
 
 export function cleanOcrGlyphs(canvas, words) {
@@ -390,10 +399,15 @@ export function cleanOcrGlyphs(canvas, words) {
       const perpendicular = Math.sqrt(delta.reduce((sum, value, c) => sum + (value - projection * direction[c]) ** 2, 0));
       if (Math.abs(projection) > 2 && perpendicular <= Math.max(30, Math.abs(projection) * 0.8)) visited[local] = 1;
     }
-    const ink = [[], [], []];
+    const ink = [[], [], []]; const strongInk = [[], [], []];
     for (let index = 0; index < visited.length; index++) if (visited[index]) {
       const x = regionLeft + index % regionWidth; const y = regionTop + Math.floor(index / regionWidth); const i = (y * width + x) * 4;
-      for (let c = 0; c < 3; c++) ink[c].push(original[i + c]);
+      const delta = [background[0] - original[i], background[1] - original[i + 1], background[2] - original[i + 2]];
+      const projection = delta.reduce((sum, value, c) => sum + value * direction[c], 0);
+      for (let c = 0; c < 3; c++) {
+        ink[c].push(original[i + c]);
+        if (projection > 18) strongInk[c].push(original[i + c]);
+      }
       const localBackground = [[], [], []];
       for (let dy = -4; dy <= 4; dy++) for (let dx = -4; dx <= 4; dx++) {
         const nx = x + dx - regionLeft; const ny = y + dy - regionTop;
@@ -406,7 +420,10 @@ export function cleanOcrGlyphs(canvas, words) {
       }
       for (let c = 0; c < 3; c++) image.data[i + c] = localBackground[c].length ? median(localBackground[c]) : background[c];
     }
-    const color = ink[0].length ? ink.map(channel => Math.round(median(channel)).toString(16).padStart(2, '0')).join('').toUpperCase() : '202020';
+    // Use confidently darker OCR-core pixels for the replacement color. Including every
+    // antialias/background fringe in the median made text on faded scans nearly invisible.
+    const colorInk = strongInk[0].length ? strongInk : ink;
+    const color = colorInk[0].length ? colorInk.map(channel => Math.round(lowerQuartile(channel)).toString(16).padStart(2, '0')).join('').toUpperCase() : '202020';
     positioned.push({ text: (word.__visualText ?? word.text).trim(), left, top, right, bottom, color: color || '202020', lineIndex: lineIndexByWord.get(word) ?? positioned.length, paragraphIndex: paragraphIndexByWord.get(word) ?? positioned.length, baselineY: baselineByWord.get(word), headerMetadata, bold: boldByWord.get(word) ?? false });
   }
   context.putImageData(image, 0, 0);

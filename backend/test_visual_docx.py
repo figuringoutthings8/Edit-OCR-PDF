@@ -93,6 +93,21 @@ def test_ocr_uses_enhanced_copy_only_when_raw_recognition_is_weak(tmp_path, monk
     assert [text for _box, text, _color, _paragraph, _line in lines] == ["word"]
 
 
+def test_artwork_guard_ignores_scanned_paper_variation_but_protects_dark_pen_ink():
+    import numpy as np
+
+    page = np.full((80, 180, 3), 255, dtype=np.uint8)
+    # A broad scanner shadow/gradient around readable body text is not artwork.
+    for x in range(page.shape[1]):
+        page[:, x] = 225 + (x % 31)
+    words = [(30, 30, 140, 45, "body text", 95)]
+    assert not visual_converter._line_overlaps_protected_artwork(page, words)
+
+    # A coherent near-black pen stroke immediately beside the text remains protected.
+    page[24, 18:50] = (35, 35, 35)
+    assert visual_converter._line_overlaps_protected_artwork(page, words)
+
+
 def test_contextually_clear_short_body_word_is_retained_but_stamp_noise_is_not():
     body = [
         (10, 300, 24, 320, "To", 96),

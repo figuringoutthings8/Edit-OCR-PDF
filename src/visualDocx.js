@@ -112,8 +112,9 @@ export function cleanOcrGlyphs(canvas, words) {
   const { width, height } = canvas;
   const image = context.getImageData(0, 0, width, height);
   const original = new Uint8ClampedArray(image.data);
-  // Keep date tokens editable even when a letter places its date above the body boundary.
-  const candidates = words.filter(word => word.text?.trim() && (Number(word.confidence) || 0) >= 75 && word.bbox);
+  // Keep a lower-confidence OCR pool so clear short words between reliable body words
+  // (for example, a short word in a centered heading) are not silently left as raster art.
+  const candidates = words.filter(word => word.text?.trim() && (Number(word.confidence) || 0) >= 45 && word.bbox);
   const rows = [];
   const rowsById = new Map();
   const inferredRows = [];
@@ -143,7 +144,23 @@ export function cleanOcrGlyphs(canvas, words) {
     }
   }
   rows.forEach(row => {
-    const words = row.words.sort((a, b) => a.bbox.x0 - b.bbox.x0);
+    const orderedWords = row.words.sort((a, b) => a.bbox.x0 - b.bbox.x0);
+    const strongWords = orderedWords.filter(word => (Number(word.confidence) || 0) >= 75);
+    const strongAlphaWords = strongWords.filter(word => /\p{L}/u.test(word.text));
+    const lineTop = Math.min(...orderedWords.map(word => word.bbox.y0));
+    const lineBottom = Math.max(...orderedWords.map(word => word.bbox.y1));
+    const bodyLine = lineTop >= height * 0.16 && lineBottom <= height * 0.85;
+    const contextualWords = new Set(orderedWords.filter((word, index) => {
+      const confidence = Number(word.confidence) || 0;
+      const token = word.text?.trim() || '';
+      if (!bodyLine || confidence < 50 || confidence >= 75 || token.length > 3 || !/\p{L}/u.test(token)) return false;
+      return strongAlphaWords.length >= 3
+        && orderedWords.slice(0, index).some(previous => (Number(previous.confidence) || 0) >= 75 && previous.bbox.x1 <= word.bbox.x0)
+        && orderedWords.slice(index + 1).some(next => (Number(next.confidence) || 0) >= 75 && next.bbox.x0 >= word.bbox.x1);
+    }));
+    row.words = orderedWords.filter(word => (Number(word.confidence) || 0) >= 75 || contextualWords.has(word));
+    const words = row.words;
+    if (!words.length) return;
     const alphaWordCount = words.filter(word => /\p{L}/u.test(word.text)).length;
     const first = words[0]; const nextText = words[1]?.text?.trim() || '';
     const firstWidth = first ? first.bbox.x1 - first.bbox.x0 : 0;
@@ -198,9 +215,9 @@ export function cleanOcrGlyphs(canvas, words) {
         for (let c = 0; c < 3; c++) border[c].push(original[i + c]);
       }
     }
-    const background = border.map(median); const padEdge = 1;
-    const regionLeft = Math.max(0, left - padEdge); const regionTop = Math.max(0, top - padEdge);
-    const regionRight = Math.min(width, right + padEdge); const regionBottom = Math.min(height, bottom + padEdge);
+    const background = border.map(median);
+    const regionLeft = Math.max(0, left - 1); const regionTop = Math.max(0, top - 1);
+    const regionRight = Math.min(width, right + 1); const regionBottom = Math.min(height, bottom + 1);
     const regionWidth = regionRight - regionLeft; const regionHeight = regionBottom - regionTop;
     const inkDeltas = [[], [], []];
     for (let y = regionTop; y < regionBottom; y++) for (let x = regionLeft; x < regionRight; x++) {
@@ -228,8 +245,10 @@ export function cleanOcrGlyphs(canvas, words) {
       const contrast = Math.max(...delta.map(Math.abs));
       const projection = delta.reduce((sum, value, c) => sum + value * direction[c], 0);
       const perpendicular = Math.sqrt(delta.reduce((sum, value, c) => sum + (value - projection * direction[c]) ** 2, 0));
-      const aligned = projection > 14 && perpendicular <= Math.max(12, projection * 0.4);
-      if (contrast > 14 && aligned) candidate[local] = 1;
+      // Include faint antialias fringes so the replacement text does not sit beside a ghost of the scan.
+      // Keep chromatic artwork safe through the ink-direction test and connected-component seeding.
+      const aligned = projection > 7 && perpendicular <= Math.max(18, projection * 0.55);
+      if (contrast > 7 && aligned) candidate[local] = 1;
       if (contrast > 100 && aligned) { visited[local] = 1; queue.push(local); }
     }
     for (let head = 0; head < queue.length; head++) {

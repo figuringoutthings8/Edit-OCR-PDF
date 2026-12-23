@@ -59,6 +59,29 @@ def test_ocr_preparation_leaves_near_uniform_pages_unchanged():
     assert np.array_equal(np.asarray(prepared), rgb)
 
 
+def test_contextually_clear_short_body_word_is_retained_but_stamp_noise_is_not():
+    body = [
+        (10, 300, 24, 320, "To", 96),
+        (30, 300, 64, 320, "Whom", 95),
+        (70, 300, 82, 320, "It", 55),
+        (90, 300, 120, 320, "May", 96),
+        (130, 300, 180, 320, "Concern", 96),
+    ]
+    assert [word[4] for word in visual_converter._select_editable_line_words(body, 1000)] == [
+        "To", "Whom", "It", "May", "Concern",
+    ]
+
+    header = [
+        (10, 40, 40, 55, "Ref.", 95),
+        (45, 40, 65, 55, "No.", 94),
+        (70, 40, 145, 55, "001/2026", 91),
+        (160, 40, 200, 55, "seal", 50),
+    ]
+    assert [word[4] for word in visual_converter._select_editable_line_words(header, 1000)] == [
+        "Ref.", "No.", "001/2026",
+    ]
+
+
 def test_header_reference_number_is_included_as_editable_ocr(tmp_path, monkeypatch):
     page = tmp_path / "header.png"
     Image.new("RGB", (1000, 400), "white").save(page)

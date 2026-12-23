@@ -122,6 +122,18 @@ test('keeps header and footer OCR as page artwork while retaining body OCR as ed
   assert.deepEqual(editable.map(word => word.text), ['Ref.', 'No.', '001/2026', '5', 'January', '2025', 'Body text']);
 });
 
+test('retains a short medium-confidence body word between reliable OCR words for editing', () => {
+  const canvas = new MockCanvas(); canvas.width = 400; canvas.height = 200;
+  const entries = [
+    ['To', 96], ['Whom', 95], ['It', 55], ['May', 96], ['Concern', 96],
+  ].map(([text, confidence], index) => ({
+    text, confidence, __visualLineId: 'heading-line', __visualParagraphId: 'heading-paragraph',
+    bbox: { x0: 20 + index * 55, y0: 45, x1: 50 + index * 55, y1: 62 },
+  }));
+  const positioned = cleanOcrGlyphs(canvas, entries);
+  assert.deepEqual(positioned.map(word => word.text), ['To', 'Whom', 'It', 'May', 'Concern']);
+});
+
 test('prefers Tesseract line membership over ink-box vertical-center clustering', () => {
   const canvas = new MockCanvas(); canvas.width = 400; canvas.height = 400;
   const words = cleanOcrGlyphs(canvas, [

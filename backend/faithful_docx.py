@@ -234,6 +234,34 @@ def _add_textbox(paragraph, shape_id, box, text, page_width_pt, page_height_pt, 
     paragraph._p.append(shape_run)
 
 
+def _select_editable_line_words(words, page_height: int):
+    """Keep strong OCR and short contextual body words, while rejecting low-confidence artwork noise."""
+    ordered = sorted(words, key=lambda item: item[0])
+    strong = [word for word in ordered if word[5] >= 70]
+    top = min(word[1] for word in ordered)
+    bottom = max(word[3] for word in ordered)
+    line_text = " ".join(word[4] for word in ordered)
+    header_meta = top <= int(page_height * 0.22) and (
+        HEADER_METADATA_RE.search(line_text) or DATE_LINE_RE.search(line_text)
+    )
+    if header_meta:
+        return [word for word in ordered if word[5] >= 55]
+
+    selected = [word for word in ordered if word[5] >= 70]
+    body_line = top >= int(page_height * 0.16) and bottom <= int(page_height * 0.85)
+    strong_alpha = [word for word in strong if any(char.isalpha() for char in word[4])]
+    if not body_line or len(strong_alpha) < 3:
+        return selected
+    for index, word in enumerate(ordered):
+        if word[5] < 50 or word[5] >= 70 or len(word[4].strip()) > 3 or not any(char.isalpha() for char in word[4]):
+            continue
+        before = any(item[5] >= 70 and item[2] <= word[0] for item in ordered[:index])
+        after = any(item[5] >= 70 and item[0] >= word[2] for item in ordered[index + 1:])
+        if before and after:
+            selected.append(word)
+    return sorted(selected, key=lambda item: item[0])
+
+
 def _correct_isolated_vertical_bar(words):
     """Correct a common OCR glyph error when a lone bar begins a prose line as the pronoun I."""
     if len(words) < 3 or words[0][4].strip() != "|":
@@ -279,17 +307,19 @@ def _clean_and_ocr_page(image_path: Path, language: str, dpi: int):
             continue
         x = int(data["left"][i]); y = int(data["top"][i])
         w = int(data["width"][i]); h = int(data["height"][i])
-        if not text or confidence < 70 or w <= 0 or h <= 0:
+        if not text or confidence < 50 or w <= 0 or h <= 0:
             continue
         key = (data["block_num"][i], data["par_num"][i], data["line_num"][i])
-        line_words.setdefault(key, []).append((x, y, x + w, y + h, text))
+        line_words.setdefault(key, []).append((x, y, x + w, y + h, text, confidence))
 
     # Keep letterhead, logos, watermarks, signatures, and footer artwork untouched. Recognized
-    # body lines stay editable; a confidently recognized date is allowed above the body boundary.
+    # body lines and labeled header metadata stay editable; low-confidence artwork noise is skipped.
     editable_words = []
     word_boxes = []
-    for key, words in line_words.items():
-        words.sort(key=lambda item: item[0])
+    for key, all_words in line_words.items():
+        words = _select_editable_line_words(all_words, height)
+        if not words:
+            continue
         words = _correct_isolated_vertical_bar(words)
         text = " ".join(word[4] for word in words).strip()
         x0 = min(word[0] for word in words); y0 = min(word[1] for word in words)
@@ -327,8 +357,10 @@ def _clean_and_ocr_page(image_path: Path, language: str, dpi: int):
         perpendicular = np.linalg.norm(delta - projection[:, :, None] * direction, axis=2)
         # Only follow antialiased pixels whose color tracks the OCR ink. This keeps chromatic
         # watermarks/stamps that touch glyphs from being absorbed into the text cleanup mask.
-        aligned = (projection > 14) & (perpendicular <= np.maximum(12, projection * 0.4))
-        candidate = ((contrast > 14) & aligned).astype(np.uint8)
+        # Follow faint antialias fringes of the printed glyphs to avoid a visible shadow after OCR replacement.
+        # The ink-direction constraint and strong-core connectivity keep unrelated colored artwork intact.
+        aligned = (projection > 7) & (perpendicular <= np.maximum(18, projection * 0.55))
+        candidate = ((contrast > 7) & aligned).astype(np.uint8)
         core = ((contrast > 100) & aligned).astype(np.uint8)
         count, labels = cv2.connectedComponents(candidate, connectivity=8)
         if count > 1 and np.any(core):

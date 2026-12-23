@@ -105,14 +105,16 @@ export function fitOcrWordBox(box, renderScale, pageScale, pageWidthPt, pageHeig
 }
 
 const DATE_LINE_RE = /(?:\b\d{1,2}[./-]\d{1,2}[./-]\d{2,4}\b|\b\d{4}[./-]\d{1,2}[./-]\d{1,2}\b|\b(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\b.*\b\d{1,4}\b|\b\d{1,4}\b.*\b(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\b)/i;
+const HEADER_METADATA_RE = /\b(?:ref(?:erence)?|date)\b/i;
 
 export function cleanOcrGlyphs(canvas, words) {
   const context = canvas.getContext('2d', { willReadFrequently: true });
   const { width, height } = canvas;
   const image = context.getImageData(0, 0, width, height);
   const original = new Uint8ClampedArray(image.data);
-  // Keep date tokens editable even when a letter places its date above the body boundary.
-  const candidates = words.filter(word => word.text?.trim() && (Number(word.confidence) || 0) >= 75 && word.bbox);
+  // Keep a lower-confidence OCR pool so clear short words between reliable body words
+  // (for example, a short word in a centered heading) are not silently left as raster art.
+  const candidates = words.filter(word => word.text?.trim() && (Number(word.confidence) || 0) >= 45 && word.bbox);
   const rows = [];
   const rowsById = new Map();
   const inferredRows = [];
@@ -142,7 +144,23 @@ export function cleanOcrGlyphs(canvas, words) {
     }
   }
   rows.forEach(row => {
-    const words = row.words.sort((a, b) => a.bbox.x0 - b.bbox.x0);
+    const orderedWords = row.words.sort((a, b) => a.bbox.x0 - b.bbox.x0);
+    const strongWords = orderedWords.filter(word => (Number(word.confidence) || 0) >= 75);
+    const strongAlphaWords = strongWords.filter(word => /\p{L}/u.test(word.text));
+    const lineTop = Math.min(...orderedWords.map(word => word.bbox.y0));
+    const lineBottom = Math.max(...orderedWords.map(word => word.bbox.y1));
+    const bodyLine = lineTop >= height * 0.16 && lineBottom <= height * 0.85;
+    const contextualWords = new Set(orderedWords.filter((word, index) => {
+      const confidence = Number(word.confidence) || 0;
+      const token = word.text?.trim() || '';
+      if (!bodyLine || confidence < 50 || confidence >= 75 || token.length > 3 || !/\p{L}/u.test(token)) return false;
+      return strongAlphaWords.length >= 3
+        && orderedWords.slice(0, index).some(previous => (Number(previous.confidence) || 0) >= 75 && previous.bbox.x1 <= word.bbox.x0)
+        && orderedWords.slice(index + 1).some(next => (Number(next.confidence) || 0) >= 75 && next.bbox.x0 >= word.bbox.x1);
+    }));
+    row.words = orderedWords.filter(word => (Number(word.confidence) || 0) >= 75 || contextualWords.has(word));
+    const words = row.words;
+    if (!words.length) return;
     const alphaWordCount = words.filter(word => /\p{L}/u.test(word.text)).length;
     const first = words[0]; const nextText = words[1]?.text?.trim() || '';
     const firstWidth = first ? first.bbox.x1 - first.bbox.x0 : 0;
@@ -155,6 +173,11 @@ export function cleanOcrGlyphs(canvas, words) {
     row.isBold = text.length >= 6 && text.toUpperCase() === text && /\p{L}/u.test(text);
   });
   const dateWords = new Set(rows.filter(row => DATE_LINE_RE.test(row.words.map(word => word.__visualText ?? word.text).join(' '))).flatMap(row => row.words));
+  const headerMetadataWords = new Set(rows.filter(row => {
+    const top = Math.min(...row.words.map(word => word.bbox.y0));
+    const text = row.words.map(word => word.__visualText ?? word.text).join(' ');
+    return top <= height * 0.22 && HEADER_METADATA_RE.test(text);
+  }).flatMap(row => row.words));
   const lineIndexByWord = new Map();
   const paragraphIndexByWord = new Map();
   const paragraphIndices = new Map();
@@ -176,7 +199,7 @@ export function cleanOcrGlyphs(canvas, words) {
     });
   });
   // Preserve letterhead, logos, watermarks, signatures, and footer details as raster artwork.
-  const accepted = candidates.filter(word => dateWords.has(word) || (word.bbox.y0 >= height * 0.16 && word.bbox.y1 <= height * 0.94));
+  const accepted = candidates.filter(word => dateWords.has(word) || headerMetadataWords.has(word) || (word.bbox.y0 >= height * 0.16 && word.bbox.y1 <= height * 0.94));
   const positioned = [];
   for (const word of accepted) {
     const { x0, y0, x1, y1 } = word.bbox;
@@ -192,9 +215,9 @@ export function cleanOcrGlyphs(canvas, words) {
         for (let c = 0; c < 3; c++) border[c].push(original[i + c]);
       }
     }
-    const background = border.map(median); const padEdge = 1;
-    const regionLeft = Math.max(0, left - padEdge); const regionTop = Math.max(0, top - padEdge);
-    const regionRight = Math.min(width, right + padEdge); const regionBottom = Math.min(height, bottom + padEdge);
+    const background = border.map(median);
+    const regionLeft = Math.max(0, left - 1); const regionTop = Math.max(0, top - 1);
+    const regionRight = Math.min(width, right + 1); const regionBottom = Math.min(height, bottom + 1);
     const regionWidth = regionRight - regionLeft; const regionHeight = regionBottom - regionTop;
     const inkDeltas = [[], [], []];
     for (let y = regionTop; y < regionBottom; y++) for (let x = regionLeft; x < regionRight; x++) {
@@ -222,8 +245,10 @@ export function cleanOcrGlyphs(canvas, words) {
       const contrast = Math.max(...delta.map(Math.abs));
       const projection = delta.reduce((sum, value, c) => sum + value * direction[c], 0);
       const perpendicular = Math.sqrt(delta.reduce((sum, value, c) => sum + (value - projection * direction[c]) ** 2, 0));
-      const aligned = projection > 14 && perpendicular <= Math.max(12, projection * 0.4);
-      if (contrast > 14 && aligned) candidate[local] = 1;
+      // Include faint antialias fringes so the replacement text does not sit beside a ghost of the scan.
+      // Keep chromatic artwork safe through the ink-direction test and connected-component seeding.
+      const aligned = projection > 7 && perpendicular <= Math.max(18, projection * 0.55);
+      if (contrast > 7 && aligned) candidate[local] = 1;
       if (contrast > 100 && aligned) { visited[local] = 1; queue.push(local); }
     }
     for (let head = 0; head < queue.length; head++) {
@@ -235,11 +260,44 @@ export function cleanOcrGlyphs(canvas, words) {
         if (!visited[next] && candidate[next]) { visited[next] = 1; queue.push(next); }
       }
     }
+    // Pull in a limited low-contrast halo only inside the OCR glyph box. This catches
+    // antialias remnants that form a visible shadow, without expanding into neighboring artwork.
+    const strongGlyphs = new Uint8Array(visited);
+    for (let y = top; y < bottom; y++) for (let x = left; x < right; x++) {
+      const local = (y - regionTop) * regionWidth + x - regionLeft;
+      if (strongGlyphs[local]) continue;
+      let touchesGlyph = false;
+      for (let dy = -3; dy <= 3 && !touchesGlyph; dy++) for (let dx = -3; dx <= 3; dx++) {
+        if (Math.max(Math.abs(dx), Math.abs(dy)) > 3 || (!dx && !dy)) continue;
+        const nx = x + dx - regionLeft; const ny = y + dy - regionTop;
+        if (nx >= 0 && nx < regionWidth && ny >= 0 && ny < regionHeight && strongGlyphs[ny * regionWidth + nx]) { touchesGlyph = true; break; }
+      }
+      if (!touchesGlyph) continue;
+      const i = (y * width + x) * 4;
+      if (original[i + 3] < 200) continue;
+      const pixelChroma = Math.max(original[i], original[i + 1], original[i + 2]) - Math.min(original[i], original[i + 1], original[i + 2]);
+      const backgroundChroma = Math.max(...background) - Math.min(...background);
+      if (pixelChroma > 28 || backgroundChroma > 28) continue;
+      const delta = [background[0] - original[i], background[1] - original[i + 1], background[2] - original[i + 2]];
+      const projection = delta.reduce((sum, value, c) => sum + value * direction[c], 0);
+      const perpendicular = Math.sqrt(delta.reduce((sum, value, c) => sum + (value - projection * direction[c]) ** 2, 0));
+      if (Math.abs(projection) > 2 && perpendicular <= Math.max(30, Math.abs(projection) * 0.8)) visited[local] = 1;
+    }
     const ink = [[], [], []];
     for (let index = 0; index < visited.length; index++) if (visited[index]) {
       const x = regionLeft + index % regionWidth; const y = regionTop + Math.floor(index / regionWidth); const i = (y * width + x) * 4;
       for (let c = 0; c < 3; c++) ink[c].push(original[i + c]);
-      for (let c = 0; c < 3; c++) image.data[i + c] = background[c];
+      const localBackground = [[], [], []];
+      for (let dy = -4; dy <= 4; dy++) for (let dx = -4; dx <= 4; dx++) {
+        const nx = x + dx - regionLeft; const ny = y + dy - regionTop;
+        if (nx < 0 || nx >= regionWidth || ny < 0 || ny >= regionHeight) continue;
+        const neighbor = ny * regionWidth + nx;
+        if (visited[neighbor] || candidate[neighbor]) continue;
+        const ni = ((regionTop + ny) * width + regionLeft + nx) * 4;
+        if (original[ni + 3] < 200) continue;
+        for (let c = 0; c < 3; c++) localBackground[c].push(original[ni + c]);
+      }
+      for (let c = 0; c < 3; c++) image.data[i + c] = localBackground[c].length ? median(localBackground[c]) : background[c];
     }
     const color = ink[0].length ? ink.map(channel => Math.round(median(channel)).toString(16).padStart(2, '0')).join('').toUpperCase() : '202020';
     positioned.push({ text: (word.__visualText ?? word.text).trim(), left, top, right, bottom, color: color || '202020', lineIndex: lineIndexByWord.get(word) ?? positioned.length, paragraphIndex: paragraphIndexByWord.get(word) ?? positioned.length, baselineY: baselineByWord.get(word), bold: boldByWord.get(word) ?? false });

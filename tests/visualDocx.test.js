@@ -110,13 +110,28 @@ test('keeps header and footer OCR as page artwork while retaining body OCR as ed
   const canvas = new MockCanvas(); canvas.width = 100; canvas.height = 100;
   const editable = cleanOcrGlyphs(canvas, [
     { text: 'Letterhead', confidence: 99, bbox: { x0: 10, y0: 5, x1: 60, y1: 14 } },
+    { text: 'Ref.', confidence: 99, __visualLineId: 'header-ref', bbox: { x0: 10, y0: 17, x1: 22, y1: 22 } },
+    { text: 'No.', confidence: 99, __visualLineId: 'header-ref', bbox: { x0: 24, y0: 17, x1: 38, y1: 22 } },
+    { text: '001/2026', confidence: 99, __visualLineId: 'header-ref', bbox: { x0: 40, y0: 17, x1: 80, y1: 22 } },
     { text: '5', confidence: 99, bbox: { x0: 10, y0: 24, x1: 16, y1: 32 } },
     { text: 'January', confidence: 99, bbox: { x0: 18, y0: 24, x1: 44, y1: 32 } },
     { text: '2025', confidence: 99, bbox: { x0: 46, y0: 24, x1: 64, y1: 32 } },
     { text: 'Body text', confidence: 99, bbox: { x0: 10, y0: 35, x1: 60, y1: 44 } },
     { text: 'Footer', confidence: 99, bbox: { x0: 10, y0: 96, x1: 60, y1: 99 } },
   ]);
-  assert.deepEqual(editable.map(word => word.text), ['5', 'January', '2025', 'Body text']);
+  assert.deepEqual(editable.map(word => word.text), ['Ref.', 'No.', '001/2026', '5', 'January', '2025', 'Body text']);
+});
+
+test('retains a short medium-confidence body word between reliable OCR words for editing', () => {
+  const canvas = new MockCanvas(); canvas.width = 400; canvas.height = 200;
+  const entries = [
+    ['To', 96], ['Whom', 95], ['It', 55], ['May', 96], ['Concern', 96],
+  ].map(([text, confidence], index) => ({
+    text, confidence, __visualLineId: 'heading-line', __visualParagraphId: 'heading-paragraph',
+    bbox: { x0: 20 + index * 55, y0: 45, x1: 50 + index * 55, y1: 62 },
+  }));
+  const positioned = cleanOcrGlyphs(canvas, entries);
+  assert.deepEqual(positioned.map(word => word.text), ['To', 'Whom', 'It', 'May', 'Concern']);
 });
 
 test('prefers Tesseract line membership over ink-box vertical-center clustering', () => {
@@ -181,6 +196,20 @@ test('removes antialiased original glyph pixels to prevent a shadow after OCR te
   assert.deepEqual(pixelAt(19, 45), [255, 255, 255]);
   assert.deepEqual(pixelAt(30, 45), [240, 150, 90]);
   assert.deepEqual(pixelAt(18, 45), [170, 170, 170]);
+});
+
+test('cleans a faint antialias fringe inside a high-confidence OCR glyph box', () => {
+  const canvas = new MockCanvas(); canvas.width = 100; canvas.height = 100;
+  for (let i = 0; i < canvas.pixels.length; i += 4) canvas.pixels.set([150, 150, 150, 255], i);
+  for (let y = 42; y < 49; y++) for (let x = 25; x < 31; x++) {
+    canvas.pixels.set([0, 0, 0, 255], (y * canvas.width + x) * 4);
+  }
+  canvas.pixels.set([160, 160, 160, 255], (45 * canvas.width + 22) * 4);
+
+  cleanOcrGlyphs(canvas, [{ text: 'title', confidence: 99, bbox: { x0: 20, y0: 40, x1: 35, y1: 50 } }]);
+
+  const i = (45 * canvas.width + 24) * 4;
+  assert.deepEqual(Array.from(canvas.pixels.slice(i, i + 3)), [150, 150, 150]);
 });
 
 test('creates a valid page-artwork DOCX with positioned editable OCR text', async () => {

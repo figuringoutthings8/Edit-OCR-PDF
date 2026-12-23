@@ -47,6 +47,53 @@ def test_ocr_preparation_keeps_high_contrast_artwork_in_color():
     assert np.array_equal(np.asarray(prepared), rgb)
 
 
+def test_ocr_preparation_leaves_near_uniform_pages_unchanged():
+    import numpy as np
+
+    rgb = np.full((40, 40, 3), 245, dtype=np.uint8)
+    rgb[:12, :, :] = 239
+
+    prepared = visual_converter._prepare_ocr_image(rgb)
+
+    assert prepared.mode == "RGB"
+    assert np.array_equal(np.asarray(prepared), rgb)
+
+
+def test_contextually_clear_short_body_word_is_retained_but_stamp_noise_is_not():
+    body = [
+        (10, 300, 24, 320, "To", 96),
+        (30, 300, 64, 320, "Whom", 95),
+        (70, 300, 82, 320, "It", 55),
+        (90, 300, 120, 320, "May", 96),
+        (130, 300, 180, 320, "Concern", 96),
+    ]
+    assert [word[4] for word in visual_converter._select_editable_line_words(body, 1000)] == [
+        "To", "Whom", "It", "May", "Concern",
+    ]
+
+    header = [
+        (10, 40, 40, 55, "Ref.", 95),
+        (45, 40, 65, 55, "No.", 94),
+        (70, 40, 145, 55, "001/2026", 91),
+        (160, 40, 200, 55, "seal", 50),
+    ]
+    assert [word[4] for word in visual_converter._select_editable_line_words(header, 1000)] == [
+        "Ref.", "No.", "001/2026",
+    ]
+
+
+def test_header_reference_number_is_included_as_editable_ocr(tmp_path, monkeypatch):
+    page = tmp_path / "header.png"
+    Image.new("RGB", (1000, 400), "white").save(page)
+    data = fake_ocr_data("Ref. No. 001/2026")
+    data["top"] = [35] * len(data["text"])
+    monkeypatch.setattr(converter.pytesseract, "image_to_data", lambda *_args, **_kwargs: data)
+
+    _cleaned, lines = visual_converter._clean_and_ocr_page(page, "eng", 300)
+
+    assert [text for _box, text, _color, _paragraph, _line in lines] == data["text"]
+
+
 def test_page_artwork_preserves_letterhead_logo_watermark_signature_and_footer_with_editable_date(tmp_path, monkeypatch):
     raster = Image.new("RGB", (200, 300), "white")
     draw = ImageDraw.Draw(raster)

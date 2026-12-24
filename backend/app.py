@@ -45,7 +45,7 @@ OCR_LANGUAGES = os.getenv("OCR_LANGUAGES", "eng")
 API_KEY = os.getenv("PAPERFLOW_API_KEY", "").strip()
 CORS_ORIGINS = [x.strip() for x in os.getenv("CORS_ORIGINS", "http://localhost:5173,http://127.0.0.1:5173").split(",") if x.strip()]
 ALLOWED_INPUTS = {"pdf", "doc", "docx", "odt", "rtf", "txt", "md", "ppt", "pptx", "odp", "xls", "xlsx", "ods", "csv", "png", "jpg", "jpeg", "webp", "tif", "tiff", "bmp"}
-ALLOWED_TARGETS = {"pdf", "docx", "txt", "jpg", "png", "searchable-pdf", "visual-docx"}
+ALLOWED_TARGETS = {"pdf", "docx", "txt", "jpg", "png", "searchable-pdf", "visual-docx", "visual-docx-justify"}
 OFFICE_EXTENSIONS = {"doc", "docx", "odt", "rtf", "ppt", "pptx", "odp", "xls", "xlsx", "ods", "csv"}
 IMAGE_EXTENSIONS = {"png", "jpg", "jpeg", "webp", "tif", "tiff", "bmp"}
 
@@ -366,7 +366,7 @@ def ocr_image(source: Path, out_dir: Path, target: str, language: str) -> Path:
     raise ConversionError("Image OCR supports TXT, DOCX, or PDF output.")
 
 
-def create_faithful_pdf_docx(source: Path, out_dir: Path, dpi: int, language: str, max_pages: int) -> Path:
+def create_faithful_pdf_docx(source: Path, out_dir: Path, dpi: int, language: str, max_pages: int, justify_body: bool = False) -> Path:
     prefix = out_dir / f"{source.stem}-editable-page"
     run_command(["pdftoppm", "-r", str(dpi), "-png", str(source), str(prefix)], cwd=out_dir)
     pages = sorted(out_dir.glob(f"{prefix.name}-*.png"), key=rendered_page_sort_key)
@@ -376,7 +376,7 @@ def create_faithful_pdf_docx(source: Path, out_dir: Path, dpi: int, language: st
         raise ConversionError(f"Editable Word export is limited to {max_pages} pages on this server.")
     try:
         page_sizes = get_pdf_page_sizes_pt(source)
-        return build_faithful_docx(source, pages, out_dir, dpi, language, page_sizes_pt=page_sizes)
+        return build_faithful_docx(source, pages, out_dir, dpi, language, page_sizes_pt=page_sizes, justify_body=justify_body)
     except RuntimeError as exc:
         raise ConversionError(str(exc)) from exc
 
@@ -411,9 +411,9 @@ def pdf_to_editable_docx(source: Path, out_dir: Path, dpi: int, language: str) -
     return overlay, True
 
 
-def pdf_to_visual_docx(source: Path, out_dir: Path, dpi: int, language: str) -> Path:
-    """Preserve scan artwork and put OCR-recognized, editable Word text back at the same positions."""
-    return create_faithful_pdf_docx(source, out_dir, dpi, language, MAX_VISUAL_DOCX_PAGES)
+def pdf_to_visual_docx(source: Path, out_dir: Path, dpi: int, language: str, justify_body: bool = False) -> Path:
+    """Preserve scan artwork and place OCR text, optionally normalizing body alignment and spacing."""
+    return create_faithful_pdf_docx(source, out_dir, dpi, language, MAX_VISUAL_DOCX_PAGES, justify_body)
 
 
 def render_pdf(source: Path, out_dir: Path, target: str, dpi: int) -> Path:
@@ -441,7 +441,8 @@ def render_pdf(source: Path, out_dir: Path, target: str, dpi: int) -> Path:
 def convert(source: Path, out_dir: Path, target: str, dpi: int, language: str, use_ocr: bool) -> tuple[Path, str | None]:
     suffix = source.suffix.lower().lstrip(".")
     ocr_text: str | None = None
-    if target == "visual-docx":
+    if target in {"visual-docx", "visual-docx-justify"}:
+        justify_body = target == "visual-docx-justify"
         # Normalize every supported source into PDF first so the page's physical size,
         # margins, and layout are rendered as artwork before OCR text is overlaid.
         visual_source = source
@@ -458,7 +459,15 @@ def convert(source: Path, out_dir: Path, target: str, dpi: int, language: str, u
             raise ConversionError(f"This server limits documents to {MAX_PDF_PAGES} pages per job.")
         if page_count > MAX_VISUAL_DOCX_PAGES:
             raise ConversionError(f"Visual Word export is limited to {MAX_VISUAL_DOCX_PAGES} pages on this server.")
-        return pdf_to_visual_docx(visual_source, out_dir, dpi, language), None
+        word_file = pdf_to_visual_docx(visual_source, out_dir, dpi, language, justify_body)
+        if not justify_body:
+            return word_file, None
+        pdf_file = office_convert(word_file, out_dir, "pdf")
+        archive = out_dir / f"{source.stem}-justified-output.zip"
+        with zipfile.ZipFile(archive, "w", compression=zipfile.ZIP_DEFLATED) as output_zip:
+            output_zip.write(word_file, arcname=f"{source.stem}-justified.docx")
+            output_zip.write(pdf_file, arcname=f"{source.stem}-justified.pdf")
+        return archive, None
 
     if suffix == "pdf":
         page_count = get_pdf_page_count(source, out_dir)
@@ -611,10 +620,10 @@ async def convert_endpoint(
     if not 72 <= dpi <= MAX_DPI:
         await form.close()
         raise HTTPException(status_code=422, detail=f"DPI must be between 72 and {MAX_DPI} on this server.")
-    if target == "visual-docx" and dpi > VISUAL_DOCX_DPI:
+    if target in {"visual-docx", "visual-docx-justify"} and dpi > VISUAL_DOCX_DPI:
         await form.close()
         raise HTTPException(status_code=422, detail=f"Visual DOCX rendering is limited to {VISUAL_DOCX_DPI} DPI on this server.")
-    needs_ocr_language = target in {"searchable-pdf", "visual-docx"} or (suffix in IMAGE_EXTENSIONS and target in {"txt", "docx"}) or (suffix == "pdf" and target == "docx") or (suffix == "pdf" and target == "txt" and ocr)
+    needs_ocr_language = target in {"searchable-pdf", "visual-docx", "visual-docx-justify"} or (suffix in IMAGE_EXTENSIONS and target in {"txt", "docx"}) or (suffix == "pdf" and target == "docx") or (suffix == "pdf" and target == "txt" and ocr)
     if needs_ocr_language:
         installed_langs = set(OCR_LANGUAGES.split("+"))
         language_parts = language.split("+")

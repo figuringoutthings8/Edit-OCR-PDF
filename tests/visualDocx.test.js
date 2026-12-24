@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { unzipSync } from 'fflate';
-import { cleanOcrGlyphs, fitOcrLineFont, fitOcrWordBox, fitParagraphFontCaps, enforceMinimumOcrWordGaps, fitPageToWordLimits, makePositionedPdfDocx, pdfViewportPixelsToPoints, scoreOcrWordQuality } from '../src/visualDocx.js';
+import { loadOpenCv } from '../src/ocrInpaint.js';
+import { cleanOcrGlyphs, fitOcrLineFont, fitOcrWordBox, fitParagraphFontCaps, enforceMinimumOcrWordGaps, fitPageToWordLimits, makePositionedPdfDocx, normalizeJustifiedLayout, pdfViewportUnitsToPoints, scoreOcrWordQuality } from '../src/visualDocx.js';
 
 const onePixelPng = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/RZsAAAAASUVORK5CYII=', 'base64');
 
@@ -35,10 +36,10 @@ class MockCanvas {
 }
 
 test('fits editable OCR words to their source glyph bounds instead of expanding into page margins', () => {
-  const renderScale = 200 / 96;
+  const renderScale = 200 / 72;
   const pageScale = 1;
-  const box = { left: 67.34 * renderScale / 0.75, top: 215.45 * renderScale / 0.75,
-    right: 87.79 * renderScale / 0.75, bottom: 227.22 * renderScale / 0.75, text: 'This' };
+  const box = { left: 67.34 * renderScale, top: 215.45 * renderScale,
+    right: 87.79 * renderScale, bottom: 227.22 * renderScale, text: 'This' };
   const fitted = fitOcrWordBox(box, renderScale, pageScale, 592, 826);
   assert.ok(fitted.fontSize >= 8 && fitted.fontSize <= 9.5);
   assert.ok(fitted.x + fitted.width <= 592);
@@ -47,6 +48,37 @@ test('fits editable OCR words to their source glyph bounds instead of expanding 
   const scaled = fitOcrWordBox(box, renderScale, 0.5, 296, 413);
   assert.ok(Math.abs(scaled.x - fitted.x * 0.5) < 0.1);
   assert.ok(Math.abs(scaled.fontSize - fitted.fontSize * 0.5) < 0.1);
+});
+
+test('preserves a recognized letter greeting as original artwork instead of replacing its styling with OCR text', () => {
+  const canvas = new MockCanvas(); canvas.width = 700; canvas.height = 1000;
+  for (let y = 300; y < 326; y++) for (let x = 225; x < 475; x++) {
+    canvas.pixels.set([80, 80, 80, 255], (y * canvas.width + x) * 4);
+  }
+  const original = new Uint8ClampedArray(canvas.pixels);
+  const tokens = [';', 'To', 'Whom', 'It', 'May', 'Concern'];
+  const words = tokens.map((text, index) => ({
+    text, confidence: 98, __visualLineId: 'greeting', __visualParagraphId: 'body',
+    bbox: { x0: 225 + index * 40, y0: 300, x1: 260 + index * 40, y1: 326 },
+  }));
+  assert.deepEqual(cleanOcrGlyphs(canvas, words), []);
+  assert.deepEqual(canvas.pixels, original);
+});
+
+test('removes very faint grayscale source glyphs from the background before replacing OCR text', async () => {
+  const cv = await loadOpenCv();
+  const canvas = new MockCanvas(); canvas.width = 120; canvas.height = 120;
+  // A washed-out scanned word: no pixel reaches the normal strong-ink threshold.
+  for (const [x, y] of [[42, 54], [43, 54], [44, 54], [42, 55], [44, 55], [42, 56], [43, 56], [44, 56]]) {
+    canvas.pixels.set([238, 238, 238, 255], (y * canvas.width + x) * 4);
+  }
+  const positioned = cleanOcrGlyphs(canvas, [{
+    text: 'faint', confidence: 95, __visualLineId: 'faint-line', bbox: { x0: 40, y0: 50, x1: 50, y1: 60 },
+  }], { cv });
+  assert.equal(positioned.length, 1);
+  assert.equal(positioned[0].text, 'faint');
+  const glyphPixel = (55 * canvas.width + 43) * 4;
+  assert.ok(canvas.pixels[glyphPixel] > 238, 'the faint source glyph is inpainted, not left as a gray shadow');
 });
 
 test('keeps only the date and Ref. No. editable while preserving the header stamp and rules', () => {
@@ -99,7 +131,7 @@ test('expands a narrow OCR word box left when OCR clips leading printed glyphs',
 
 test('sizes OCR from visible glyph height instead of shrinking it as if it included line leading', () => {
   const fontSize = fitOcrLineFont([{ left: 0, top: 0, right: 800, bottom: 20, text: 'OK' }], 1);
-  assert.ok(Math.abs(fontSize - 15.75) < 1e-9);
+  assert.ok(Math.abs(fontSize - 21) < 1e-9);
 });
 
 test('slightly increases body font size to match the scanned source text', () => {
@@ -108,7 +140,7 @@ test('slightly increases body font size to match the scanned source text', () =>
     left: 0, top: 0, right: 470.94 * pxPerPtAtRender,
     bottom: 11.77 * pxPerPtAtRender,
     text: 'This is to certify that Mr. Prabesh Kuikel, worked as a waiter and senior waiter in our company for four',
-  }], 200 / 96);
+  }], 200 / 72);
   assert.ok(fontSize >= 9.4 && fontSize <= 9.6);
 });
 
@@ -147,9 +179,9 @@ test('uses a shared OCR line baseline for mixed-height words', () => {
   assert.equal(tall.y, short.y);
 });
 
-test('converts PDF.js scale-one viewport CSS pixels to physical PDF points', () => {
-  assert.equal(pdfViewportPixelsToPoints(96), 72);
-  assert.equal(pdfViewportPixelsToPoints(816), 612);
+test('retains PDF.js scale-one viewport dimensions as PDF points', () => {
+  assert.equal(pdfViewportUnitsToPoints(595), 595);
+  assert.equal(pdfViewportUnitsToPoints(842), 842);
 });
 
 test('fits portrait, landscape, and oversized pages uniformly without changing edge-padding proportions', () => {
@@ -187,13 +219,13 @@ test('keeps header and footer OCR as page artwork while retaining body OCR as ed
 test('retains a short medium-confidence body word between reliable OCR words for editing', () => {
   const canvas = new MockCanvas(); canvas.width = 400; canvas.height = 200;
   const entries = [
-    ['To', 96], ['Whom', 95], ['It', 55], ['May', 96], ['Concern', 96],
+    ['A', 96], ['written', 95], ['notice', 95], ['is', 55], ['required', 96], ['here', 96],
   ].map(([text, confidence], index) => ({
-    text, confidence, __visualLineId: 'heading-line', __visualParagraphId: 'heading-paragraph',
-    bbox: { x0: 20 + index * 55, y0: 80, x1: 50 + index * 55, y1: 97 },
+    text, confidence, __visualLineId: 'body-line', __visualParagraphId: 'body-paragraph',
+    bbox: { x0: 20 + index * 45, y0: 80, x1: 50 + index * 45, y1: 97 },
   }));
   const positioned = cleanOcrGlyphs(canvas, entries);
-  assert.deepEqual(positioned.map(word => word.text), ['To', 'Whom', 'It', 'May', 'Concern']);
+  assert.deepEqual(positioned.map(word => word.text), ['A', 'written', 'notice', 'is', 'required', 'here']);
 });
 
 test('prefers Tesseract line membership over ink-box vertical-center clustering', () => {
@@ -217,6 +249,17 @@ test('corrects an isolated OCR vertical bar to the pronoun I in prose context', 
   const positioned = cleanOcrGlyphs(canvas, words);
   assert.equal(positioned[0].text, 'I');
   assert.deepEqual(positioned.slice(1).map(word => word.text), ['highly', 'recommend', 'him']);
+});
+
+test('drops a scan speck misread as a leading vertical bar before a sentence', () => {
+  const canvas = new MockCanvas(); canvas.width = 400; canvas.height = 400;
+  const words = ['|', 'This', 'certificate', 'has', 'been', 'issued'].map((text, index) => ({
+    text, confidence: 96, __visualLineId: 'paragraph-line', __visualParagraphId: 'paragraph',
+    bbox: { x0: 20 + index * 45, y0: 140, x1: 25 + index * 45, y1: 156 },
+  }));
+  const positioned = cleanOcrGlyphs(canvas, words);
+  assert.equal(positioned.some(word => word.text === '|' || word.text === 'I'), false);
+  assert.equal(positioned[0].text, 'This');
 });
 
 test('applies heading bold consistently to every word without adding an underline', () => {
@@ -254,6 +297,24 @@ test('keeps nearby light grayscale watermark artwork while still making scanned 
   assert.deepEqual(positioned.map(word => word.text), ['Body']);
   assert.equal(canvas.pixels[(45 * canvas.width + 17) * 4], 220);
   assert.equal(canvas.pixels[(45 * canvas.width + 38) * 4], 220);
+});
+
+test('normalizes OCR body margins, justifies full lines, leaves final lines ragged, and evens leading', () => {
+  const makeWord = (text, left, lineIndex, paragraphIndex, top) => ({
+    text, left, top, right: left + 30, bottom: top + 12, lineIndex, paragraphIndex,
+    headerMetadata: false, baselineY: top + 10,
+  });
+  const first = ['The', 'first', 'paragraph', 'continues'].map((text, index) => makeWord(text, 60 + index * 80, 1, 1, 300));
+  const second = ['A', 'short', 'final', 'line'].map((text, index) => makeWord(text, 60 + index * 34, 2, 1, 330));
+  const last = ['Short', 'final', 'line', 'here'].map((text, index) => makeWord(text, 60 + index * 34, 3, 1, 400));
+  const boxes = [...first, ...second, ...last];
+  const fitted = new Map(boxes.map(word => [word, { x: word.left, y: word.top, width: 30, height: 14, fontSize: 10 }]));
+  normalizeJustifiedLayout(boxes, fitted, 500, 600, 1000);
+  assert.equal(fitted.get(first[0]).x, 60);
+  assert.equal(Math.round(fitted.get(first[3]).x + fitted.get(first[3]).width), 330);
+  assert.equal(fitted.get(second[0]).x, 60);
+  assert.ok(Math.abs((fitted.get(second[0]).y - fitted.get(first[0]).y) - 50) < 1);
+  assert.ok(Math.abs((fitted.get(last[0]).y - fitted.get(second[0]).y) - 50) < 1);
 });
 
 test('keeps body OCR editable against wide grayscale scan shading', () => {
@@ -347,7 +408,7 @@ test('creates a valid page-artwork DOCX with positioned editable OCR text', asyn
     numPages: 1,
     async getPage() {
       return {
-        getViewport: ({ scale }) => ({ width: 816 * scale, height: 1056 * scale }),
+        getViewport: ({ scale }) => ({ width: 612 * scale, height: 792 * scale }),
         render: () => ({ promise: Promise.resolve() }),
       };
     },
@@ -377,4 +438,32 @@ test('creates a valid page-artwork DOCX with positioned editable OCR text', asyn
   assert.match(xml, /Editable/);
   assert.match(xml, /<w:pgSz[^>]+w="12240"[^>]+h="15840"/);
   assert.match(xml, /<wp:extent cx="7772400" cy="10058400"\/>/);
+});
+
+test('returns a separate artwork-preserving PDF alongside the justified DOCX', async () => {
+  const fakePdf = {
+    numPages: 1,
+    async getPage() {
+      return {
+        getViewport: ({ scale }) => ({ width: 100 * scale, height: 100 * scale }),
+        render: () => ({ promise: Promise.resolve() }),
+      };
+    },
+  };
+  const worker = {
+    async recognize() {
+      return { data: { blocks: [{ paragraphs: [{ lines: [{ words: [{
+        text: 'Editable', confidence: 98, bbox: { x0: 40, y0: 40, x1: 120, y1: 80 },
+      }] }] }] }] } };
+    },
+    async terminate() {},
+  };
+  const result = await makePositionedPdfDocx({ name: 'letter.pdf' }, () => {}, {
+    pdfDocument: async () => fakePdf, getOcrWorker: async () => worker,
+    createCanvas: () => new MockCanvas(), normalizeBodyLayout: true, returnPdf: true,
+  });
+  assert.equal(result.docxBlob.type, 'application/vnd.openxmlformats-officedocument.wordprocessingml.document');
+  assert.equal(result.pdfBlob.type, 'application/pdf');
+  assert.ok(result.docxBlob.size > 1000);
+  assert.equal(new TextDecoder().decode(new Uint8Array(await result.pdfBlob.arrayBuffer()).slice(0, 5)), '%PDF-');
 });

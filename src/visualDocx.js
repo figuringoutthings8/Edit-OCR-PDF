@@ -1,5 +1,6 @@
 import { flattenOcrWordsWithLines } from './ocrWords.js';
 import { enhanceLowContrastOcrPixels } from './ocrEnhance.js';
+import { inpaintMaskedPage, loadOpenCv } from './ocrInpaint.js';
 
 function median(values) {
   if (!values.length) return 255;
@@ -7,13 +8,14 @@ function median(values) {
   return values[Math.floor(values.length / 2)];
 }
 
-function lowerQuartile(values) {
+function lowerInkQuantile(values) {
   if (!values.length) return 255;
   values.sort((a, b) => a - b);
-  return values[Math.floor((values.length - 1) * 0.25)];
+  return values[Math.floor((values.length - 1) * 0.15)];
 }
 
-const PDF_CSS_PIXELS_PER_POINT = 96 / 72;
+// PDF.js scale-one viewport dimensions are expressed in PDF user units (normally points),
+// even though the canvas backing store is in physical pixels.
 
 function correctNarrowWordBoxes(words) {
   const ordered = [...words].sort((a, b) => a.bbox.x0 - b.bbox.x0);
@@ -54,8 +56,8 @@ export function fitPageToWordLimits(widthPt, heightPt) {
   return [widthPt * scale, heightPt * scale];
 }
 
-export function pdfViewportPixelsToPoints(pixels) {
-  return pixels / PDF_CSS_PIXELS_PER_POINT;
+export function pdfViewportUnitsToPoints(pixels) {
+  return pixels;
 }
 
 export function estimatedTextWidthEm(text) {
@@ -78,8 +80,8 @@ export function fitOcrLineFont(words, renderScale) {
   const right = Math.max(...words.map(word => word.right));
   const bottom = Math.max(...words.map(word => word.bottom));
   const text = words.map(word => word.text).join(' ');
-  const widthPt = pdfViewportPixelsToPoints((right - left) / renderScale);
-  const heightPt = pdfViewportPixelsToPoints((bottom - top) / renderScale);
+  const widthPt = pdfViewportUnitsToPoints((right - left) / renderScale);
+  const heightPt = pdfViewportUnitsToPoints((bottom - top) / renderScale);
   // Tesseract word boxes bound visible glyphs, not a full em box; scaling that ink height
   // by 0.76 (as if it included leading) made ordinary body text roughly one size too small.
   return Math.max(0.5, Math.min(24, heightPt * 1.05, widthPt / estimatedTextWidthEm(text) * 1.0));
@@ -107,6 +109,119 @@ export function enforceMinimumOcrWordGaps(words, fittedWords, pageWidthPt) {
   return fitted;
 }
 
+export function normalizeJustifiedLayout(boxes, fittedByBox, pageWidthPt, canvasWidth, canvasHeight) {
+  const grouped = new Map();
+  for (const box of boxes) {
+    const line = grouped.get(box.lineIndex) || [];
+    line.push(box);
+    grouped.set(box.lineIndex, line);
+  }
+  const bodyLines = [...grouped].map(([lineIndex, words]) => {
+    words.sort((a, b) => a.left - b.left);
+    const left = Math.min(...words.map(word => fittedByBox.get(word)?.x ?? Infinity));
+    const right = Math.max(...words.map(word => {
+      const fitted = fittedByBox.get(word);
+      return fitted ? fitted.x + fitted.width : -Infinity;
+    }));
+    const top = Math.min(...words.map(word => word.top));
+    const bottom = Math.max(...words.map(word => word.bottom));
+    const text = words.map(word => word.text).join(' ');
+    const centeredTitle = top < canvasHeight * 0.5 && words.length <= 10
+      && right - left < pageWidthPt * 0.65
+      && Math.abs((left + right) / 2 - pageWidthPt / 2) < pageWidthPt * 0.1;
+    return { lineIndex, words, left, right, top, bottom, text, centeredTitle };
+  }).filter(line => !line.words.some(word => word.headerMetadata)
+    && line.top >= canvasHeight * 0.22 && line.bottom <= canvasHeight * 0.85
+    && line.words.length >= 2 && !(line.top > canvasHeight * 0.68 && line.words.length < 4)
+    && !line.centeredTitle);
+  const longBodyLines = bodyLines.filter(line => line.words.length >= 4);
+  if (longBodyLines.length < 2) return;
+
+  const quantile = (values, fraction) => {
+    const sorted = [...values].sort((a, b) => a - b);
+    return sorted[Math.min(sorted.length - 1, Math.ceil((sorted.length - 1) * fraction))];
+  };
+  const bodyLeft = median(longBodyLines.map(line => line.left));
+  const bodyRight = quantile(longBodyLines.map(line => line.right), 0.9);
+  const bodyWidth = bodyRight - bodyLeft;
+  if (!Number.isFinite(bodyWidth) || bodyWidth <= pageWidthPt * 0.2) return;
+
+  // Learn a small first-line indentation only when the document consistently uses one;
+  // otherwise normalize paragraph starts to the source page's detected body margin.
+  const linesByParagraph = new Map();
+  bodyLines.forEach(line => {
+    const paragraph = linesByParagraph.get(line.words[0].paragraphIndex) || [];
+    paragraph.push(line);
+    linesByParagraph.set(line.words[0].paragraphIndex, paragraph);
+  });
+  const observedIndents = [];
+  for (const paragraph of linesByParagraph.values()) {
+    paragraph.sort((a, b) => a.top - b.top);
+    if (paragraph.length < 2) continue;
+    const interiorLeft = median(paragraph.slice(1).map(line => line.left));
+    const indent = paragraph[0].left - interiorLeft;
+    if (indent > 2 && indent < pageWidthPt * 0.08) observedIndents.push(indent);
+  }
+  const firstLineIndent = observedIndents.length >= 2 ? median(observedIndents) : 0;
+
+  for (const paragraph of linesByParagraph.values()) {
+    paragraph.sort((a, b) => a.top - b.top);
+    paragraph.forEach((line, linePosition) => {
+      const targetLeft = bodyLeft + (linePosition === 0 ? firstLineIndent : 0);
+      const sourceWidth = line.right - line.left;
+      const isFullLine = line.words.length >= 4 && sourceWidth >= bodyWidth * 0.72;
+      const fitted = line.words.map(word => fittedByBox.get(word));
+      const naturalWidths = line.words.map((word, index) => {
+        const fit = fitted[index];
+        return Math.max(1, Math.min(fit.width, estimatedTextWidthEm(word.text) * fit.fontSize + 0.5));
+      });
+      const totalWordWidth = naturalWidths.reduce((sum, width) => sum + width, 0);
+      const gap = line.words.length > 1 ? (bodyRight - targetLeft - totalWordWidth) / (line.words.length - 1) : -1;
+      if (isFullLine && gap >= 0 && gap <= Math.max(...fitted.map(item => item.fontSize)) * 2.5) {
+        let x = targetLeft;
+        fitted.forEach((item, index) => {
+          item.x = x;
+          item.width = naturalWidths[index];
+          x += naturalWidths[index] + gap;
+        });
+      } else {
+        const shift = targetLeft - line.left;
+        fitted.forEach(item => { item.x += shift; });
+      }
+    });
+  }
+
+  // Normalize inconsistent OCR row spacing without changing page artwork or font sizes.
+  const verticalLines = bodyLines.map(line => {
+    const fitted = line.words.map(word => fittedByBox.get(word));
+    const baseline = median(fitted.map(item => item.y + item.fontSize * 0.82));
+    return { ...line, baseline, fitted };
+  }).sort((a, b) => a.baseline - b.baseline);
+  const gaps = verticalLines.slice(1).map((line, index) => line.baseline - verticalLines[index].baseline).filter(gap => gap > 0);
+  if (gaps.length) {
+    const sortedGaps = [...gaps].sort((a, b) => a - b);
+    const middleGap = sortedGaps.length % 2
+      ? sortedGaps[Math.floor(sortedGaps.length / 2)]
+      : (sortedGaps[sortedGaps.length / 2 - 1] + sortedGaps[sortedGaps.length / 2]) / 2;
+    const regularGaps = sortedGaps.filter(gap => gap <= middleGap * 1.6);
+    const lineSpacing = regularGaps.length % 2
+      ? regularGaps[Math.floor(regularGaps.length / 2)]
+      : regularGaps.length
+        ? (regularGaps[regularGaps.length / 2 - 1] + regularGaps[regularGaps.length / 2]) / 2
+        : middleGap;
+    let previousBaseline = verticalLines[0].baseline;
+    for (let index = 1; index < verticalLines.length; index++) {
+      const line = verticalLines[index];
+      const originalGap = line.baseline - verticalLines[index - 1].baseline;
+      const desiredGap = lineSpacing * (originalGap > lineSpacing * 1.6 ? 1.45 : 1);
+      const nextBaseline = previousBaseline + desiredGap;
+      const shift = nextBaseline - line.baseline;
+      line.fitted.forEach(item => { item.y += shift; });
+      previousBaseline = nextBaseline;
+    }
+  }
+}
+
 export function fitParagraphFontCaps(lineFontCaps, paragraphByLine) {
   const sizesByParagraph = new Map();
   for (const [lineIndex, fontSize] of lineFontCaps) {
@@ -123,16 +238,16 @@ export function fitParagraphFontCaps(lineFontCaps, paragraphByLine) {
 }
 
 export function fitOcrWordBox(box, renderScale, pageScale, pageWidthPt, pageHeightPt, lineFontSizeCap = null, baselineY = null, headerYOffsetPt = 0) {
-  const x = Math.min(Math.max(0, pdfViewportPixelsToPoints(box.left / renderScale) * pageScale), Math.max(0, pageWidthPt - 1));
-  let y = Math.min(Math.max(0, pdfViewportPixelsToPoints(box.top / renderScale) * pageScale), Math.max(0, pageHeightPt - 1));
-  const sourceWidth = Math.max(1, pdfViewportPixelsToPoints((box.right - box.left) / renderScale));
-  const sourceHeight = Math.max(1, pdfViewportPixelsToPoints((box.bottom - box.top) / renderScale));
+  const x = Math.min(Math.max(0, pdfViewportUnitsToPoints(box.left / renderScale) * pageScale), Math.max(0, pageWidthPt - 1));
+  let y = Math.min(Math.max(0, pdfViewportUnitsToPoints(box.top / renderScale) * pageScale), Math.max(0, pageHeightPt - 1));
+  const sourceWidth = Math.max(1, pdfViewportUnitsToPoints((box.right - box.left) / renderScale));
+  const sourceHeight = Math.max(1, pdfViewportUnitsToPoints((box.bottom - box.top) / renderScale));
   const fontLimit = lineFontSizeCap == null
     ? Math.min(sourceHeight * 0.76, sourceWidth / estimatedTextWidthEm(box.text) * 1.0)
     : lineFontSizeCap;
   const fontSize = Math.max(0.5, Math.min(Math.min(24, fontLimit) * pageScale, pageHeightPt / 1.4));
   if (Number.isFinite(baselineY)) {
-    const baselinePt = pdfViewportPixelsToPoints(baselineY / renderScale) * pageScale;
+    const baselinePt = pdfViewportUnitsToPoints(baselineY / renderScale) * pageScale;
     // Anchor every word on a Tesseract row to the same baseline rather than aligning
     // mixed-case words by their differing ink-box tops.
     y = Math.min(Math.max(0, baselinePt - fontSize * 0.82 - headerYOffsetPt), Math.max(0, pageHeightPt - 1));
@@ -188,11 +303,12 @@ function hasProtectedArtwork(pixels, width, height, box) {
   return (sampled > 0 && colored >= 3 && colored / sampled >= 0.005) || darkInkNearby;
 }
 
-export function cleanOcrGlyphs(canvas, words) {
+export function cleanOcrGlyphs(canvas, words, { cv } = {}) {
   const context = canvas.getContext('2d', { willReadFrequently: true });
   const { width, height } = canvas;
   const image = context.getImageData(0, 0, width, height);
   const original = new Uint8ClampedArray(image.data);
+  const inpaintMask = cv ? new Uint8Array(width * height) : null;
   // Keep a lower-confidence OCR pool so clear short words between reliable body words
   // (for example, a short word in a centered heading) are not silently left as raster art.
   const candidates = words.filter(word => word.text?.trim() && (Number(word.confidence) || 0) >= 45 && word.bbox)
@@ -226,11 +342,20 @@ export function cleanOcrGlyphs(canvas, words) {
     }
   }
   const artworkProtectedWords = new Set();
+  const preservedHeadingWords = new Set();
+  const suppressedWords = new Set();
   rows.forEach(row => {
     const x0 = Math.min(...row.words.map(word => word.bbox.x0));
     const y0 = Math.min(...row.words.map(word => word.bbox.y0));
     const x1 = Math.max(...row.words.map(word => word.bbox.x1));
     const y1 = Math.max(...row.words.map(word => word.bbox.y1));
+    const headingText = row.words.map(word => word.__visualText ?? word.text).join(' ').trim();
+    const normalizedHeadingText = headingText.replace(/[^\p{L}\p{N}\s]/gu, ' ').replace(/\s+/g, ' ').trim();
+    // This common salutation is usually styled (often underlined) as artwork. Keep the source
+    // pixels rather than replacing a well-recognized heading with a generic OCR font.
+    const conventionalLetterHeading = /^To Whom It May Concern$/.test(normalizedHeadingText);
+    const looksLikeCenteredHeading = conventionalLetterHeading;
+    if (looksLikeCenteredHeading) row.words.forEach(word => preservedHeadingWords.add(word));
     if (hasProtectedArtwork(original, width, height, { x0, y0, x1, y1 })) {
       row.words.forEach(word => artworkProtectedWords.add(word));
     }
@@ -257,7 +382,14 @@ export function cleanOcrGlyphs(canvas, words) {
     const first = words[0]; const nextText = words[1]?.text?.trim() || '';
     const firstWidth = first ? first.bbox.x1 - first.bbox.x0 : 0;
     const firstHeight = first ? Math.max(1, first.bbox.y1 - first.bbox.y0) : 1;
-    if (words.length >= 3 && first.text?.trim() === '|' && /^[a-z]/u.test(nextText)
+    const sentenceOpening = /^(?:This|The|A|An|These|Those|It|We|He|She|My|In|When|There|Our)$/u.test(nextText);
+    if (words.length >= 3 && first.text?.trim() === '|' && sentenceOpening
+        && firstWidth <= firstHeight * 0.5) {
+      // A scan speck or faint rule is often misread as a standalone bar before a paragraph.
+      // Do not turn it into a visible leading I when the next token begins a new sentence.
+      suppressedWords.add(first);
+      words.shift();
+    } else if (words.length >= 3 && first.text?.trim() === '|' && /^[a-z]/u.test(nextText)
         && alphaWordCount >= 3 && firstWidth <= firstHeight * 0.5) {
       first.__visualText = 'I';
     }
@@ -307,6 +439,7 @@ export function cleanOcrGlyphs(canvas, words) {
   // Leave the header image intact except for accurately labeled date/reference words.
   // The lower signature/footer band and body-adjacent artwork remain source pixels.
   const accepted = candidates.filter(word => {
+    if (suppressedWords.has(word) || preservedHeadingWords.has(word)) return false;
     const isHeaderMetadata = headerMetadataWords.has(word)
       || (dateWords.has(word) && word.bbox.y0 <= height * 0.22);
     if (isHeaderMetadata && word.bbox.y0 <= height * 0.22) {
@@ -343,7 +476,26 @@ export function cleanOcrGlyphs(canvas, words) {
       if (Math.max(...delta.map(Math.abs)) > 100) for (let c = 0; c < 3; c++) inkDeltas[c].push(delta[c]);
     }
     if (!inkDeltas[0].length) {
-      positioned.push({ text: (word.__visualText ?? word.text).trim(), left, top, right, bottom, color: '202020', lineIndex: lineIndexByWord.get(word) ?? positioned.length, paragraphIndex: paragraphIndexByWord.get(word) ?? positioned.length, baselineY: baselineByWord.get(word), headerMetadata, bold: boldByWord.get(word) ?? false });
+      let fallbackColor = '202020';
+      if (inpaintMask && Math.max(...background) - Math.min(...background) <= 28) {
+        const faintInk = [[], [], []];
+        const faintPixels = [];
+        for (let y = top; y < bottom; y++) for (let x = left; x < right; x++) {
+          const offset = (y * width + x) * 4;
+          const pixel = [original[offset], original[offset + 1], original[offset + 2]];
+          const chroma = Math.max(...pixel) - Math.min(...pixel);
+          const darkness = (background[0] + background[1] + background[2] - pixel[0] - pixel[1] - pixel[2]) / 3;
+          if (chroma > 28 || darkness < 14) continue;
+          faintPixels.push(y * width + x);
+          pixel.forEach((value, channel) => faintInk[channel].push(value));
+        }
+        const boxArea = Math.max(1, (right - left) * (bottom - top));
+        if (faintPixels.length >= 3 && faintPixels.length <= boxArea * 0.55) {
+          faintPixels.forEach(pixel => { inpaintMask[pixel] = 255; });
+          fallbackColor = faintInk.map(channel => Math.round(lowerInkQuantile(channel)).toString(16).padStart(2, '0')).join('').toUpperCase();
+        }
+      }
+      positioned.push({ text: (word.__visualText ?? word.text).trim(), left, top, right, bottom, color: fallbackColor, lineIndex: lineIndexByWord.get(word) ?? positioned.length, paragraphIndex: paragraphIndexByWord.get(word) ?? positioned.length, baselineY: baselineByWord.get(word), headerMetadata, bold: boldByWord.get(word) ?? false });
       continue;
     }
     const inkVector = inkDeltas.map(median);
@@ -408,6 +560,10 @@ export function cleanOcrGlyphs(canvas, words) {
         ink[c].push(original[i + c]);
         if (projection > 18) strongInk[c].push(original[i + c]);
       }
+      if (inpaintMask) {
+        inpaintMask[y * width + x] = 255;
+        continue;
+      }
       const localBackground = [[], [], []];
       for (let dy = -4; dy <= 4; dy++) for (let dx = -4; dx <= 4; dx++) {
         const nx = x + dx - regionLeft; const ny = y + dy - regionTop;
@@ -423,8 +579,11 @@ export function cleanOcrGlyphs(canvas, words) {
     // Use confidently darker OCR-core pixels for the replacement color. Including every
     // antialias/background fringe in the median made text on faded scans nearly invisible.
     const colorInk = strongInk[0].length ? strongInk : ink;
-    const color = colorInk[0].length ? colorInk.map(channel => Math.round(lowerQuartile(channel)).toString(16).padStart(2, '0')).join('').toUpperCase() : '202020';
+    const color = colorInk[0].length ? colorInk.map(channel => Math.round(lowerInkQuantile(channel)).toString(16).padStart(2, '0')).join('').toUpperCase() : '202020';
     positioned.push({ text: (word.__visualText ?? word.text).trim(), left, top, right, bottom, color: color || '202020', lineIndex: lineIndexByWord.get(word) ?? positioned.length, paragraphIndex: paragraphIndexByWord.get(word) ?? positioned.length, baselineY: baselineByWord.get(word), headerMetadata, bold: boldByWord.get(word) ?? false });
+  }
+  if (cv && inpaintMask.some(value => value > 0)) {
+    image.data.set(inpaintMaskedPage(cv, width, height, original, inpaintMask, 3));
   }
   context.putImageData(image, 0, 0);
   return positioned;
@@ -434,14 +593,21 @@ export function cleanOcrGlyphs(canvas, words) {
 // while the browser supplies its local PDF.js renderer and bundled Tesseract worker.
 export async function makePositionedPdfDocx(file, onProgress, {
   pdfDocument, getOcrWorker, createCanvas = () => document.createElement('canvas'),
+  normalizeBodyLayout = false, returnPdf = false,
 } = {}) {
   if (typeof pdfDocument !== 'function' || typeof getOcrWorker !== 'function') {
     throw new Error('The local PDF renderer or OCR worker is not available. Reload the app and try again.');
   }
   const { Document, ImageRun, Packer, Paragraph, SectionType, Textbox, TextRun,
     HorizontalPositionRelativeFrom, VerticalPositionRelativeFrom, TextWrappingType } = await import('docx');
+  const pdfOutput = returnPdf ? await import('pdf-lib').then(({ PDFDocument }) => PDFDocument.create()) : null;
+  const pdfFonts = returnPdf ? await import('pdf-lib').then(async ({ StandardFonts, rgb }) => ({
+    regular: await pdfOutput.embedFont(StandardFonts.Helvetica),
+    bold: await pdfOutput.embedFont(StandardFonts.HelveticaBold), rgb,
+  })) : null;
   const pdf = await pdfDocument(file);
   if (pdf.numPages > 20) throw new Error('Visual Word export is limited to 20 pages in browser mode. Use a shorter PDF.');
+  const cv = normalizeBodyLayout ? await loadOpenCv() : null;
   const sections = [];
   let activePage = 1;
   let renderedPixels = 0;
@@ -455,8 +621,8 @@ export async function makePositionedPdfDocx(file, onProgress, {
       const page = await pdf.getPage(index);
       const baseViewport = page.getViewport({ scale: 1 });
       const remainingPixels = pixelBudget - renderedPixels;
-      // PDF.js viewport dimensions at scale 1 are CSS pixels (96 DPI), not PDF points.
-      const scale = Math.min(200 / 96, Math.sqrt(12_000_000 / (baseViewport.width * baseViewport.height)), Math.sqrt(remainingPixels / (baseViewport.width * baseViewport.height)));
+      // PDF.js scale-one viewport units are PDF points; target 200 image pixels per 72-point inch.
+      const scale = Math.min(200 / 72, Math.sqrt(12_000_000 / (baseViewport.width * baseViewport.height)), Math.sqrt(remainingPixels / (baseViewport.width * baseViewport.height)));
       if (!Number.isFinite(scale) || scale < 1) throw new Error('This PDF is too large for in-browser visual Word export. Try fewer pages or use the self-hosted engine.');
       const viewport = page.getViewport({ scale });
       const canvas = createCanvas();
@@ -482,14 +648,14 @@ export async function makePositionedPdfDocx(file, onProgress, {
         // Keep the original photo for artwork, color sampling, and selective glyph cleanup.
         if (enhancedPixels) context.putImageData(sourcePixels, 0, 0);
       }
-      const boxes = cleanOcrGlyphs(canvas, flattenOcrWordsWithLines(data));
+      const boxes = cleanOcrGlyphs(canvas, flattenOcrWordsWithLines(data), { cv });
       const png = await new Promise((resolve, reject) => canvas.toBlob(blob => blob ? resolve(blob) : reject(new Error(`Could not render PDF page ${index} for Word export.`)), 'image/png'));
       const imageBytes = new Uint8Array(await png.arrayBuffer());
       canvas.width = 0; canvas.height = 0;
-      const sourcePageWidthPt = pdfViewportPixelsToPoints(baseViewport.width);
-      const sourcePageHeightPt = pdfViewportPixelsToPoints(baseViewport.height);
+      const sourcePageWidthPt = pdfViewportUnitsToPoints(baseViewport.width);
+      const sourcePageHeightPt = pdfViewportUnitsToPoints(baseViewport.height);
       const [pageWidthPt, pageHeightPt] = fitPageToWordLimits(sourcePageWidthPt, sourcePageHeightPt);
-      // This ratio is only the uniform Word-size cap; CSS-pixel-to-point conversion is already done.
+      // This ratio is only the uniform Word-size cap; PDF.js viewport units are already points.
       const pageScale = pageWidthPt / sourcePageWidthPt;
       const wordsByLine = new Map();
       boxes.forEach(box => {
@@ -510,6 +676,23 @@ export async function makePositionedPdfDocx(file, onProgress, {
         ));
         const spaced = enforceMinimumOcrWordGaps(words, fitted, pageWidthPt);
         words.forEach((box, wordIndex) => fittedByBox.set(box, spaced[wordIndex]));
+      }
+      if (normalizeBodyLayout) {
+        normalizeJustifiedLayout(boxes, fittedByBox, pageWidthPt, Math.ceil(viewport.width), Math.ceil(viewport.height));
+      }
+      if (pdfOutput) {
+        const page = pdfOutput.addPage([pageWidthPt, pageHeightPt]);
+        const image = await pdfOutput.embedPng(imageBytes);
+        page.drawImage(image, { x: 0, y: 0, width: pageWidthPt, height: pageHeightPt });
+        boxes.forEach(box => {
+          const fitted = fittedByBox.get(box);
+          const [red, green, blue] = box.color.match(/.{2}/g).map(channel => parseInt(channel, 16) / 255);
+          page.drawText(box.text, {
+            x: fitted.x, y: pageHeightPt - fitted.y - fitted.fontSize * 0.82,
+            size: fitted.fontSize, font: box.bold ? pdfFonts.bold : pdfFonts.regular,
+            color: pdfFonts.rgb(red, green, blue), maxWidth: Math.max(1, fitted.width),
+          });
+        });
       }
       const children = [new ImageRun({
         data: imageBytes, type: 'png', transformation: { width: pageWidthPt * 96 / 72, height: pageHeightPt * 96 / 72 },
@@ -550,5 +733,8 @@ export async function makePositionedPdfDocx(file, onProgress, {
     properties: { ...section.properties, ...(index ? { type: SectionType.NEXT_PAGE } : {}) },
   })) });
   onProgress(96);
-  return Packer.toBlob(doc);
+  const docxBlob = await Packer.toBlob(doc);
+  if (!pdfOutput) return docxBlob;
+  const pdfBytes = await pdfOutput.save();
+  return { docxBlob, pdfBlob: new Blob([pdfBytes], { type: 'application/pdf' }) };
 }

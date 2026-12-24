@@ -108,6 +108,33 @@ def test_artwork_guard_ignores_scanned_paper_variation_but_protects_dark_pen_ink
     assert visual_converter._line_overlaps_protected_artwork(page, words)
 
 
+def test_justified_layout_equalizes_body_margins_and_row_spacing_without_touching_artwork():
+    rows = {}
+    for line_key, top, xs in [
+        ("first", 300, [60, 140, 240, 340]),
+        ("second", 330, [60, 94, 128, 162]),
+        ("third", 400, [60, 94, 128, 162]),
+    ]:
+        words = [((x, top, x + 20, top + 12), text) for x, text in zip(xs, ["The", "body", "line", "continues"])]
+        rows[line_key] = {
+            "paragraph": "p1", "words": words,
+            "bounds": [xs[0], top, xs[-1] + 20, top + 12], "baselines": [top + 12] * 4,
+        }
+    baselines = {"first": 312, "second": 342, "third": 412}
+    offsets = {}
+    result = visual_converter._normalize_justified_layout_offsets(
+        rows, {key: 10 for key in rows}, {"p1": 10}, baselines,
+        500, 842, 600, 1000, offsets,
+    )
+    first_word_boxes = rows["first"]["words"]
+    first_line_positions = [box[0] + result[("first", box, text)] for box, text in first_word_boxes]
+    assert first_line_positions[0] == 60
+    assert first_line_positions[-1] + 20 > 300
+    assert result[("second", *rows["second"]["words"][0])] == 0
+    assert baselines["second"] > 342
+    assert baselines["third"] - baselines["second"] < 80
+
+
 def test_contextually_clear_short_body_word_is_retained_but_stamp_noise_is_not():
     body = [
         (10, 300, 24, 320, "To", 96),
@@ -270,6 +297,25 @@ def test_header_region_reocr_recovers_reference_and_date_hidden_by_full_page_lay
     assert text[-3:] == ["Date:", "-", "06/08/2023"]
 
 
+def test_ocr_cleanup_inpaints_the_antialias_pixel_outside_word_bounds(tmp_path, monkeypatch):
+    raster = Image.new("RGB", (200, 300), "white")
+    draw = ImageDraw.Draw(raster)
+    draw.rectangle((42, 152, 75, 177), fill=(60, 60, 60))
+    draw.point((39, 160), fill=(130, 130, 130))  # one-pixel antialias shadow outside OCR box
+    page = tmp_path / "edge-shadow.png"
+    raster.save(page)
+    data = {
+        "text": ["BODYTEXT"], "conf": ["96"], "left": [40], "top": [150],
+        "width": [40], "height": [30], "block_num": [1], "par_num": [1], "line_num": [1],
+    }
+    monkeypatch.setattr(converter.pytesseract, "image_to_data", lambda *_args, **_kwargs: data)
+
+    cleaned, _lines = visual_converter._clean_and_ocr_page(page, "eng", 300)
+
+    assert min(cleaned.getpixel((39, 160))) > 180
+    assert cleaned.getpixel((38, 160)) == (255, 255, 255)
+
+
 def test_centered_upper_page_heading_is_kept_as_original_artwork(tmp_path, monkeypatch):
     import numpy as np
 
@@ -379,6 +425,21 @@ def test_ocr_corrects_an_isolated_bar_misread_as_the_pronoun_i():
     table = [(10, 100, 14, 120, "|"), (20, 100, 60, 120, "123"), (70, 100, 130, 120, "456")]
     assert visual_converter._correct_isolated_vertical_bar(table)[0][4] == "|"
 
+    paragraph = [(10, 100, 14, 120, "|"), (20, 100, 60, 120, "This"), (70, 100, 130, 120, "certificate"), (140, 100, 190, 120, "stands")]
+    assert [word[4] for word in visual_converter._correct_isolated_vertical_bar(paragraph)] == ["This", "certificate", "stands"]
+
+
+def test_common_letter_greeting_is_left_as_source_artwork_even_when_ocr_boxes_are_off_center():
+    words = [
+        (168, 587, 173, 590, ";", 96),
+        (360, 587, 390, 631, "To", 98),
+        (400, 587, 475, 631, "Whom", 98),
+        (485, 587, 520, 631, "It", 98),
+        (530, 587, 600, 631, "May", 98),
+        (610, 587, 928, 631, "Concern", 98),
+    ]
+    assert visual_converter._is_centered_heading(words, 1653, 2339)
+
 
 def test_ocr_word_textbox_is_clamped_inside_all_page_edges():
     x, y, width, height, _font_size = visual_converter.fit_ocr_word_textbox(
@@ -448,6 +509,28 @@ def test_visual_docx_normalizes_supported_inputs_to_pdf_before_ocr(tmp_path, mon
         assert calls and calls[0][0] == adapter
     else:
         assert calls == []
+
+
+def test_justified_visual_docx_returns_both_word_and_pdf_with_artwork_aware_mode(tmp_path, monkeypatch):
+    source = tmp_path / "letter.pdf"
+    source.write_bytes(b"mock source")
+    word = tmp_path / "letter-justified.docx"
+    pdf = tmp_path / "letter-justified.pdf"
+    word.write_bytes(b"word file")
+    pdf.write_bytes(b"pdf file")
+    calls = []
+    monkeypatch.setattr(converter, "get_pdf_page_count", lambda *_args: 1)
+    monkeypatch.setattr(converter, "pdf_to_visual_docx", lambda _source, *_args: calls.append(_args[-1]) or word)
+    monkeypatch.setattr(converter, "office_convert", lambda _source, _out, target: pdf if target == "pdf" else None)
+
+    archive, metadata = converter.convert(source, tmp_path, "visual-docx-justify", 200, "eng", False)
+
+    assert metadata is None
+    assert calls == [True]
+    with ZipFile(archive) as package:
+        assert set(package.namelist()) == {"letter-justified.docx", "letter-justified.pdf"}
+        assert package.read("letter-justified.docx") == b"word file"
+        assert package.read("letter-justified.pdf") == b"pdf file"
 
 
 def test_visual_docx_keeps_header_reference_and_date_as_artwork(tmp_path, monkeypatch):

@@ -124,6 +124,83 @@ def fit_ocr_textbox(box, text, page_width_pt, page_height_pt, image_width_px, im
     return x, y, width, height, font_size
 
 
+def _normalize_justified_layout_offsets(ocr_lines, line_candidates, paragraph_sizes, line_baselines, page_width_pt, page_height_pt, image_width_px, image_height_px, existing_offsets):
+    """Normalize body margins, full-line spacing, and OCR row leading while leaving page art fixed."""
+    body_rows = []
+    for line_key, row in ocr_lines.items():
+        boxes_and_text = sorted(row["words"], key=lambda item: item[0][0])
+        bounds = row["bounds"]
+        top, bottom = bounds[1], bounds[3]
+        if top < image_height_px * 0.22 or bottom > image_height_px * 0.85 or len(boxes_and_text) < 2:
+            continue
+        if top > image_height_px * 0.68 and len(boxes_and_text) < 4:
+            continue
+        if _is_centered_heading([
+            (*box, word, 100.0) for box, word in boxes_and_text
+        ], image_width_px, image_height_px):
+            continue
+        font_size = min(paragraph_sizes[row["paragraph"]], line_candidates[line_key])
+        fitted = [fit_ocr_word_textbox(
+            box, word, font_size, page_width_pt, page_height_pt, image_width_px, image_height_px,
+            line_baselines.get(line_key),
+        ) for box, word in boxes_and_text]
+        positions = [fit[0] + existing_offsets.get((line_key, box, word), 0.0)
+                     for (box, word), fit in zip(boxes_and_text, fitted)]
+        extents = [fit[2] for fit in fitted]
+        body_rows.append({
+            "key": line_key, "row": row, "words": boxes_and_text, "fitted": fitted,
+            "left": min(positions), "right": max(x + width for x, width in zip(positions, extents)),
+            "font": font_size,
+        })
+    long_body_rows = [row for row in body_rows if len(row["words"]) >= 4]
+    if len(long_body_rows) < 2:
+        return existing_offsets
+
+    body_left = float(np.median([row["left"] for row in long_body_rows]))
+    body_right = float(np.quantile([row["right"] for row in long_body_rows], 0.9))
+    body_width = body_right - body_left
+    if body_width <= page_width_pt * 0.2:
+        return existing_offsets
+
+    for row in body_rows:
+        words = row["words"]
+        positions = [fit[0] + existing_offsets.get((row["key"], box, word), 0.0)
+                     for (box, word), fit in zip(words, row["fitted"])]
+        widths = [fit[2] for fit in row["fitted"]]
+        source_width = row["right"] - row["left"]
+        full_line = source_width >= body_width * 0.72
+        gap = (body_right - body_left - sum(widths)) / max(1, len(words) - 1)
+        if full_line and 0 <= gap <= row["font"] * 2.5:
+            cursor = body_left
+            for (box, word), fitted in zip(words, row["fitted"]):
+                existing_offsets[(row["key"], box, word)] = cursor - fitted[0]
+                cursor += fitted[2] + gap
+        else:
+            shift = body_left - positions[0]
+            for (box, word), position, fitted in zip(words, positions, row["fitted"]):
+                existing_offsets[(row["key"], box, word)] = position + shift - fitted[0]
+
+    # Equalize OCR line spacing to the page's median body leading. Retain a slightly larger
+    # gap where the scan shows a paragraph break rather than moving all rows into one block.
+    ordered = sorted(body_rows, key=lambda row: line_baselines.get(row["key"], row["row"]["bounds"][3]))
+    scale_y = page_height_pt / image_height_px
+    baseline_pt = [line_baselines.get(row["key"], row["row"]["bounds"][3]) * scale_y for row in ordered]
+    gaps = [later - earlier for earlier, later in zip(baseline_pt, baseline_pt[1:]) if later > earlier]
+    if gaps:
+        middle = float(np.median(gaps))
+        regular = [gap for gap in gaps if gap <= middle * 1.6]
+        line_gap = float(np.median(regular or gaps))
+        previous_target = baseline_pt[0]
+        for index in range(1, len(ordered)):
+            original_gap = baseline_pt[index] - baseline_pt[index - 1]
+            desired_gap = line_gap * (1.45 if original_gap > line_gap * 1.6 else 1.0)
+            target = previous_target + desired_gap
+            shift_px = (target - baseline_pt[index]) / scale_y
+            line_baselines[ordered[index]["key"]] = line_baselines.get(ordered[index]["key"], ordered[index]["row"]["bounds"][3]) + shift_px
+            previous_target = target
+    return existing_offsets
+
+
 def _minimum_word_spacing_offsets(words, fitted, page_width_pt):
     """Move later word boxes only when estimated glyph advances would visibly collide."""
     positions = [box[0] for box in fitted]
@@ -323,6 +400,9 @@ def _correct_isolated_vertical_bar(words):
     bar_height = max(1, words[0][3] - words[0][1])
     if next_word and next_word[0].islower() and alpha_word_count >= 3 and bar_width <= bar_height * 0.5:
         words[0] = (*words[0][:4], "I")
+    elif next_word in {"This", "The", "A", "An", "These", "Those", "It", "We", "He", "She", "My", "In", "When", "There", "Our"} and bar_width <= bar_height * 0.5:
+        # A scan speck/rule before a capitalized sentence is not a pronoun I.
+        words = words[1:]
     return words
 
 
@@ -442,6 +522,9 @@ def _is_centered_heading(words, page_width: int, page_height: int) -> bool:
         return False
     if HEADER_METADATA_RE.search(text) or DATE_LINE_RE.search(text):
         return False
+    normalized_text = re.sub(r"[^A-Za-z0-9]+", " ", text).strip().casefold()
+    if normalized_text == "to whom it may concern":
+        return True
     x0 = min(word[0] for word in content_words); y0 = min(word[1] for word in content_words)
     x1 = max(word[2] for word in content_words); y1 = max(word[3] for word in content_words)
     if y0 < page_height * 0.22 or y1 > page_height * 0.50:
@@ -642,7 +725,9 @@ def _clean_and_ocr_page(image_path: Path, language: str, dpi: int):
             # into adjacent stamps, signatures, or other page artwork.
             expanded = cv2.dilate(glyphs.astype(np.uint8), np.ones((3, 3), np.uint8), iterations=3) > 0
             yy, xx = np.ogrid[top:bottom, left:right]
-            inside_word = (xx >= x0) & (xx < x1) & (yy >= y0) & (yy < y1)
+            # Include a one-pixel neutral antialias halo beyond the OCR bounds so moved
+            # replacement text does not leave the original glyph fringe as a shadow.
+            inside_word = (xx >= x0 - 1) & (xx < x1 + 1) & (yy >= y0 - 1) & (yy < y1 + 1)
             pixel_chroma = roi_rgb.max(axis=2) - roi_rgb.min(axis=2)
             background_chroma = float(np.max(background) - np.min(background))
             fringe = expanded & inside_word & (pixel_chroma <= 28) & (background_chroma <= 28)
@@ -679,6 +764,7 @@ def pdf_to_faithful_docx(
     language: str,
     *,
     page_sizes_pt: list[tuple[float, float]] | None = None,
+    justify_body: bool = False,
 ) -> Path:
     """Make a same-page editable OCR Word file while retaining the rendered scan as artwork."""
     if not pages:
@@ -775,6 +861,11 @@ def pdf_to_faithful_docx(
             offsets = _minimum_word_spacing_offsets(ordered_words, fitted_words, page_width_pt)
             for (box, text), offset in zip(ordered_words, offsets):
                 line_word_offsets[(line_key, box, text)] = offset
+        if justify_body:
+            line_word_offsets = _normalize_justified_layout_offsets(
+                ocr_lines, line_candidates, paragraph_sizes, line_baselines,
+                page_width_pt, page_height_pt, px_width, px_height, line_word_offsets,
+            )
         for box, text, color, paragraph_key, line_key in lines:
             shape_id += 1
             line_font = min(paragraph_sizes[paragraph_key], line_candidates[line_key])

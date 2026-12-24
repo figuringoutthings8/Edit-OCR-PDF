@@ -762,8 +762,8 @@ def _clean_and_ocr_page(image_path: Path, language: str, dpi: int):
             # into adjacent stamps, signatures, or other page artwork.
             expanded = cv2.dilate(glyphs.astype(np.uint8), np.ones((3, 3), np.uint8), iterations=3) > 0
             yy, xx = np.ogrid[top:bottom, left:right]
-            # Include a one-pixel neutral antialias halo beyond OCR bounds, without
-            # clearing nearby neutral page artwork.
+            # Include a one-pixel neutral antialias halo beyond the OCR bounds so moved
+            # replacement text does not leave the original glyph fringe as a shadow.
             inside_word = (xx >= x0 - 1) & (xx < x1 + 1) & (yy >= y0 - 1) & (yy < y1 + 1)
             pixel_chroma = roi_rgb.max(axis=2) - roi_rgb.min(axis=2)
             background_chroma = float(np.max(background) - np.min(background))

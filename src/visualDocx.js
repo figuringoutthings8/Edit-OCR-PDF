@@ -1,5 +1,6 @@
 import { flattenOcrWordsWithLines } from './ocrWords.js';
 import { enhanceLowContrastOcrPixels } from './ocrEnhance.js';
+import { inpaintMaskedPage, loadOpenCv } from './ocrInpaint.js';
 
 function median(values) {
   if (!values.length) return 255;
@@ -302,11 +303,12 @@ function hasProtectedArtwork(pixels, width, height, box) {
   return (sampled > 0 && colored >= 3 && colored / sampled >= 0.005) || darkInkNearby;
 }
 
-export function cleanOcrGlyphs(canvas, words) {
+export function cleanOcrGlyphs(canvas, words, { cv } = {}) {
   const context = canvas.getContext('2d', { willReadFrequently: true });
   const { width, height } = canvas;
   const image = context.getImageData(0, 0, width, height);
   const original = new Uint8ClampedArray(image.data);
+  const inpaintMask = cv ? new Uint8Array(width * height) : null;
   // Keep a lower-confidence OCR pool so clear short words between reliable body words
   // (for example, a short word in a centered heading) are not silently left as raster art.
   const candidates = words.filter(word => word.text?.trim() && (Number(word.confidence) || 0) >= 45 && word.bbox)
@@ -539,6 +541,10 @@ export function cleanOcrGlyphs(canvas, words) {
         ink[c].push(original[i + c]);
         if (projection > 18) strongInk[c].push(original[i + c]);
       }
+      if (inpaintMask) {
+        inpaintMask[y * width + x] = 255;
+        continue;
+      }
       const localBackground = [[], [], []];
       for (let dy = -4; dy <= 4; dy++) for (let dx = -4; dx <= 4; dx++) {
         const nx = x + dx - regionLeft; const ny = y + dy - regionTop;
@@ -556,6 +562,9 @@ export function cleanOcrGlyphs(canvas, words) {
     const colorInk = strongInk[0].length ? strongInk : ink;
     const color = colorInk[0].length ? colorInk.map(channel => Math.round(lowerInkQuantile(channel)).toString(16).padStart(2, '0')).join('').toUpperCase() : '202020';
     positioned.push({ text: (word.__visualText ?? word.text).trim(), left, top, right, bottom, color: color || '202020', lineIndex: lineIndexByWord.get(word) ?? positioned.length, paragraphIndex: paragraphIndexByWord.get(word) ?? positioned.length, baselineY: baselineByWord.get(word), headerMetadata, bold: boldByWord.get(word) ?? false });
+  }
+  if (cv && inpaintMask.some(value => value > 0)) {
+    image.data.set(inpaintMaskedPage(cv, width, height, original, inpaintMask, 3));
   }
   context.putImageData(image, 0, 0);
   return positioned;
@@ -579,6 +588,7 @@ export async function makePositionedPdfDocx(file, onProgress, {
   })) : null;
   const pdf = await pdfDocument(file);
   if (pdf.numPages > 20) throw new Error('Visual Word export is limited to 20 pages in browser mode. Use a shorter PDF.');
+  const cv = normalizeBodyLayout ? await loadOpenCv() : null;
   const sections = [];
   let activePage = 1;
   let renderedPixels = 0;
@@ -619,7 +629,7 @@ export async function makePositionedPdfDocx(file, onProgress, {
         // Keep the original photo for artwork, color sampling, and selective glyph cleanup.
         if (enhancedPixels) context.putImageData(sourcePixels, 0, 0);
       }
-      const boxes = cleanOcrGlyphs(canvas, flattenOcrWordsWithLines(data));
+      const boxes = cleanOcrGlyphs(canvas, flattenOcrWordsWithLines(data), { cv });
       const png = await new Promise((resolve, reject) => canvas.toBlob(blob => blob ? resolve(blob) : reject(new Error(`Could not render PDF page ${index} for Word export.`)), 'image/png'));
       const imageBytes = new Uint8Array(await png.arrayBuffer());
       canvas.width = 0; canvas.height = 0;

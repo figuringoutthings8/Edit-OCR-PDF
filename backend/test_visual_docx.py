@@ -297,6 +297,25 @@ def test_header_region_reocr_recovers_reference_and_date_hidden_by_full_page_lay
     assert text[-3:] == ["Date:", "-", "06/08/2023"]
 
 
+def test_ocr_cleanup_inpaints_the_antialias_pixel_outside_word_bounds(tmp_path, monkeypatch):
+    raster = Image.new("RGB", (200, 300), "white")
+    draw = ImageDraw.Draw(raster)
+    draw.rectangle((42, 152, 75, 177), fill=(60, 60, 60))
+    draw.point((39, 160), fill=(130, 130, 130))  # one-pixel antialias shadow outside OCR box
+    page = tmp_path / "edge-shadow.png"
+    raster.save(page)
+    data = {
+        "text": ["BODYTEXT"], "conf": ["96"], "left": [40], "top": [150],
+        "width": [40], "height": [30], "block_num": [1], "par_num": [1], "line_num": [1],
+    }
+    monkeypatch.setattr(converter.pytesseract, "image_to_data", lambda *_args, **_kwargs: data)
+
+    cleaned, _lines = visual_converter._clean_and_ocr_page(page, "eng", 300)
+
+    assert min(cleaned.getpixel((39, 160))) > 180
+    assert cleaned.getpixel((38, 160)) == (255, 255, 255)
+
+
 def test_centered_upper_page_heading_is_kept_as_original_artwork(tmp_path, monkeypatch):
     import numpy as np
 

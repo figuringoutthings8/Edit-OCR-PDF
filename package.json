@@ -15,6 +15,7 @@
     "deploy:cloudflare": "wrangler deploy"
   },
   "dependencies": {
+    "@techstark/opencv-js": "^5.0.0-release.1",
     "@tesseract.js-data/eng": "^1.0.0",
     "docx": "^9.5.1",
     "jspdf": "^4.2.1",

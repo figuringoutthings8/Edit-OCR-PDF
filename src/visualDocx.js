@@ -529,7 +529,7 @@ export function cleanOcrGlyphs(canvas, words, { cv } = {}) {
       }
     }
     // Pull in a limited low-contrast halo only inside the OCR glyph box. This catches
-    // antialias remnants that form a visible shadow, without expanding into neighboring artwork.
+    // antialias remnants without expanding into nearby artwork.
     const strongGlyphs = new Uint8Array(visited);
     for (let y = top; y < bottom; y++) for (let x = left; x < right; x++) {
       const local = (y - regionTop) * regionWidth + x - regionLeft;
@@ -607,7 +607,9 @@ export async function makePositionedPdfDocx(file, onProgress, {
   })) : null;
   const pdf = await pdfDocument(file);
   if (pdf.numPages > 20) throw new Error('Visual Word export is limited to 20 pages in browser mode. Use a shorter PDF.');
-  const cv = normalizeBodyLayout ? await loadOpenCv() : null;
+  // Always clean the source glyph pixels before placing editable OCR text; otherwise the
+  // visual (non-normalized) export can retain gray glyph halos under its replacement text.
+  const cv = await loadOpenCv();
   const sections = [];
   let activePage = 1;
   let renderedPixels = 0;

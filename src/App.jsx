@@ -45,7 +45,7 @@ const toolDescriptions = {
   'text-pdf': 'Turn plain text or Markdown into a PDF.',
   'pdf-image': 'Export every PDF page as a high-resolution JPG.',
   'pdf-png': 'Lossless PNG page renders at 200 DPI; unlike JPG, PNG adds no compression artifacts.',
-  'pdf-visual-docx': 'Convert PDFs, Office documents, spreadsheets, presentations, images, and text files into a page-faithful Word copy. Preserve rendered page size, padding, margins, letterhead, logos, watermarks, signatures, and images as artwork; keep the letter body and recognized dates editable with OCR.',
+  'pdf-visual-docx': 'Create an editable Word copy with original page artwork, letterhead, logos, watermarks, signatures, and dates preserved. OCR body text is editable and its lines are justified with measured margins, detected first-line indents, and normalized line/paragraph spacing.',
   'pdf-justify-docx': 'Create a separate justified-layout DOCX and matching PDF. Preserve page artwork and use OCR to normalize body margins, justify full text lines, and regularize line and paragraph spacing; header dates remain editable in Word.',
   'pdf-text': 'Rebuild selectable PDF text; if a page is a scan, run local OCR and export editable text. Layout may change.',
   'ocr-pdf': 'Recognize scanned pages and add a hidden, searchable text layer.',
@@ -451,7 +451,7 @@ export default function App() {
               { name: outputName(file.name, 'justified.pdf'), blob: pdfBlob },
             ], label: 'Justified layout ready in Word and PDF; original artwork preserved' };
           } else {
-            const blob = await makePositionedPdfDocx(visualPdf, progressCb, { pdfDocument, getOcrWorker });
+            const blob = await makePositionedPdfDocx(visualPdf, progressCb, { pdfDocument, getOcrWorker, normalizeBodyLayout: true });
             output = {
               blob, name: outputName(file.name, 'docx'),
               label: serverError.code === 'SERVER_TIMEOUT'
@@ -490,7 +490,7 @@ export default function App() {
         }
         case 'pdf-visual-docx': {
           const visualPdf = await visualPdfFromInput(file);
-          const blob = await makePositionedPdfDocx(visualPdf, progressCb, { pdfDocument, getOcrWorker });
+          const blob = await makePositionedPdfDocx(visualPdf, progressCb, { pdfDocument, getOcrWorker, normalizeBodyLayout: true });
           output = { blob, name: outputName(file.name, 'docx'), label: 'Visual Word copy created with positioned editable OCR text over the page artwork (review OCR)' };
           break;
         }
@@ -581,7 +581,7 @@ export default function App() {
         <section className="workspace-grid">
           <div className="panel convert-panel">
             <div className="panel-heading"><div><span className={`heading-icon ${activeTool.tone}`}><activeTool.icon size={19}/></span><div><h2>{activeTool.label}</h2><p>{activeTool.id === 'word-pdf' && engineMode === 'server' ? 'Rendered by your self-hosted LibreOffice engine; fonts/layout can differ from Microsoft Office.' : activeTool.id === 'word-pdf' ? toolDescriptions[activeTool.id] : activeTool.id === 'pdf-text' && engineMode === 'server' ? 'Reconstruct PDF layout into DOCX with your self-hosted PDF converter.' : toolDescriptions[activeTool.id]}</p></div></div><button className="more-btn" title="More options" aria-label="More conversion options" aria-expanded={toolMenuOpen} onClick={() => setToolMenuOpen(open => !open)}><MoreHorizontal size={20}/></button>{toolMenuOpen && <div className="tool-options-menu" role="menu"><button role="menuitem" disabled={!file || busy} onClick={clearCurrent}>Clear selected file</button><button role="menuitem" onClick={() => { setServerPanel(true); setToolMenuOpen(false); }}>Engine settings</button><button role="menuitem" onClick={() => { document.getElementById('privacy-note')?.scrollIntoView({ behavior: 'smooth' }); setToolMenuOpen(false); }}>Help & privacy</button></div>}</div>
-            {['pdf-visual-docx', 'pdf-justify-docx'].includes(activeTool.id) && engineMode !== 'server' && <div className="engine-mode-hint">PDFs, supported images, TXT, and MD can run locally with bundled English OCR. DOC/DOCX, spreadsheets, presentations, and other Office files need the self-hosted engine to render their original page setup. Text recognition may need correction; the justified-layout feature creates a separate Word + PDF copy.</div>}
+            {['pdf-visual-docx', 'pdf-justify-docx'].includes(activeTool.id) && engineMode !== 'server' && <div className="engine-mode-hint">PDFs, supported images, TXT, and MD can run locally with bundled English OCR. DOC/DOCX, spreadsheets, presentations, and other Office files need the self-hosted engine to render their original page setup. Editable body OCR is aligned to justified lines with measured margins and spacing; review OCR text for recognition errors.</div>}
             {!file ? <div className={`dropzone ${dragging ? 'drag-over' : ''}`} onDragOver={e => { e.preventDefault(); setDragging(true); }} onDragLeave={() => setDragging(false)} onDrop={onDrop} onClick={() => inputRef.current?.click()} role="button" tabIndex={0} onKeyDown={e => e.key === 'Enter' && inputRef.current?.click()}>
               <input ref={inputRef} type="file" accept={activeTool.id === 'word-pdf' && engineMode === 'browser' ? '.docx' : ['pdf-visual-docx', 'pdf-justify-docx'].includes(activeTool.id) && engineMode === 'browser' ? '.pdf,.png,.jpg,.jpeg,.webp,.tif,.tiff,.bmp,.txt,.md' : activeTool.accepts} multiple={activeTool.id === 'image-pdf'} hidden onChange={e => { acceptFiles(e.target.files); e.target.value = ''; }}/><div className="upload-orbit"><Upload size={22}/><span className="orbit-plus">+</span></div><h3>Drop your file here</h3><p>or <button className="browse-link" onClick={e => { e.stopPropagation(); inputRef.current?.click(); }}>browse files</button> from your device</p><span className="file-limit">{activeTool.id === 'word-pdf' && engineMode === 'browser' ? 'DOCX only in browser mode' : ['pdf-visual-docx', 'pdf-justify-docx'].includes(activeTool.id) && engineMode === 'browser' ? 'PDF, images, TXT, MD · Office files need server' : activeTool.formats} <i>·</i> UP TO {engineMode === 'server' ? (serverCapabilities?.max_upload_mb || 10) : 80} MB{activeTool.id === 'image-pdf' ? ` · MAX ${engineMode === 'server' ? (serverCapabilities?.max_image_files || 5) : 5} SCANNED IMAGES` : ''}</span>
             </div> : <div className="file-card"><div className={`file-type ${file.type === 'application/pdf' ? 'type-pdf' : file.type.startsWith('image/') ? 'type-image' : 'type-doc'}`}>{file.type === 'application/pdf' ? <FileText size={20}/> : file.type.startsWith('image/') ? <Image size={20}/> : <FileText size={20}/>}</div><div className="file-details"><strong>{file.name}{batchFiles.length > 1 ? ` + ${batchFiles.length - 1} more` : ''}</strong><span>{prettySize(batchFiles.reduce((sum, item) => sum + item.size, 0) || file.size)}{batchFiles.length > 1 ? ` · ${batchFiles.length} images` : ''} <i>·</i> Ready to process</span></div><button className="remove-file" disabled={busy} onClick={clearCurrent} aria-label="Remove file"><X size={17}/></button></div>}

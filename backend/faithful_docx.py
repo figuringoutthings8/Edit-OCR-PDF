@@ -400,6 +400,9 @@ def _correct_isolated_vertical_bar(words):
     bar_height = max(1, words[0][3] - words[0][1])
     if next_word and next_word[0].islower() and alpha_word_count >= 3 and bar_width <= bar_height * 0.5:
         words[0] = (*words[0][:4], "I")
+    elif next_word in {"This", "The", "A", "An", "These", "Those", "It", "We", "He", "She", "My", "In", "When", "There", "Our"} and bar_width <= bar_height * 0.5:
+        # A scan speck/rule before a capitalized sentence is not a pronoun I.
+        words = words[1:]
     return words
 
 
@@ -519,6 +522,9 @@ def _is_centered_heading(words, page_width: int, page_height: int) -> bool:
         return False
     if HEADER_METADATA_RE.search(text) or DATE_LINE_RE.search(text):
         return False
+    normalized_text = re.sub(r"[^A-Za-z0-9]+", " ", text).strip().casefold()
+    if normalized_text == "to whom it may concern":
+        return True
     x0 = min(word[0] for word in content_words); y0 = min(word[1] for word in content_words)
     x1 = max(word[2] for word in content_words); y1 = max(word[3] for word in content_words)
     if y0 < page_height * 0.22 or y1 > page_height * 0.50:

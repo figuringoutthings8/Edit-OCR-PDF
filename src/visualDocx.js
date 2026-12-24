@@ -7,10 +7,10 @@ function median(values) {
   return values[Math.floor(values.length / 2)];
 }
 
-function lowerQuartile(values) {
+function lowerInkQuantile(values) {
   if (!values.length) return 255;
   values.sort((a, b) => a - b);
-  return values[Math.floor((values.length - 1) * 0.25)];
+  return values[Math.floor((values.length - 1) * 0.15)];
 }
 
 // PDF.js scale-one viewport dimensions are expressed in PDF user units (normally points),
@@ -302,67 +302,6 @@ function hasProtectedArtwork(pixels, width, height, box) {
   return (sampled > 0 && colored >= 3 && colored / sampled >= 0.005) || darkInkNearby;
 }
 
-export function clearOcrBodyRows(canvas, boxes) {
-  const grouped = new Map();
-  for (const box of boxes || []) {
-    if (box.headerMetadata || box.top < canvas.height * 0.22 || box.bottom > canvas.height * 0.65) continue;
-    const row = grouped.get(box.lineIndex) || [];
-    row.push(box);
-    grouped.set(box.lineIndex, row);
-  }
-  const context = canvas.getContext('2d', { willReadFrequently: true });
-  const image = context.getImageData(0, 0, canvas.width, canvas.height);
-  const data = image.data;
-  const sample = (x, y) => {
-    const channels = [[], [], []];
-    for (let dy = -1; dy <= 1; dy++) for (const dx of [-2, -1, 0, 1, 2]) {
-      const sx = Math.max(0, Math.min(canvas.width - 1, x + dx));
-      const sy = Math.max(0, Math.min(canvas.height - 1, y + dy));
-      const offset = (sy * canvas.width + sx) * 4;
-      const rgb = [data[offset], data[offset + 1], data[offset + 2]];
-      const luminance = (rgb[0] + rgb[1] + rgb[2]) / 3;
-      const chroma = Math.max(...rgb) - Math.min(...rgb);
-      if (luminance < 145 || chroma > 32) continue;
-      rgb.forEach((value, channel) => channels[channel].push(value));
-    }
-    return channels.map(values => {
-      if (!values.length) return 238;
-      values.sort((a, b) => a - b);
-      return values[Math.floor(values.length / 2)];
-    });
-  };
-  for (const words of grouped.values()) {
-    if (words.length < 2) continue;
-    const left = Math.max(1, Math.floor(Math.min(...words.map(word => word.left))));
-    const right = Math.min(canvas.width - 1, Math.ceil(Math.max(...words.map(word => word.right))));
-    const top = Math.max(0, Math.floor(Math.min(...words.map(word => word.top))));
-    const bottom = Math.min(canvas.height, Math.ceil(Math.max(...words.map(word => word.bottom))));
-    if (right <= left || bottom <= top) continue;
-    let coloredPixels = 0;
-    const rowPixels = (right - left) * (bottom - top);
-    for (let y = top; y < bottom && coloredPixels < 3; y++) for (let x = left; x < right; x++) {
-      const offset = (y * canvas.width + x) * 4;
-      const red = data[offset]; const green = data[offset + 1]; const blue = data[offset + 2];
-      const maximum = Math.max(red, green, blue); const minimum = Math.min(red, green, blue);
-      if (maximum - minimum >= 34 && maximum - minimum > maximum * 0.16) coloredPixels++;
-    }
-    if (coloredPixels >= 3 && coloredPixels / rowPixels >= 0.005) continue;
-    for (let y = top; y < bottom; y++) {
-      const before = sample(left - 2, y);
-      const after = sample(right + 2, y);
-      const span = Math.max(1, right - left - 1);
-      for (let x = left; x < right; x++) {
-        const ratio = (x - left) / span;
-        const offset = (y * canvas.width + x) * 4;
-        for (let channel = 0; channel < 3; channel++) {
-          data[offset + channel] = Math.round(before[channel] * (1 - ratio) + after[channel] * ratio);
-        }
-      }
-    }
-  }
-  context.putImageData(image, 0, 0);
-}
-
 export function cleanOcrGlyphs(canvas, words) {
   const context = canvas.getContext('2d', { willReadFrequently: true });
   const { width, height } = canvas;
@@ -401,11 +340,20 @@ export function cleanOcrGlyphs(canvas, words) {
     }
   }
   const artworkProtectedWords = new Set();
+  const preservedHeadingWords = new Set();
+  const suppressedWords = new Set();
   rows.forEach(row => {
     const x0 = Math.min(...row.words.map(word => word.bbox.x0));
     const y0 = Math.min(...row.words.map(word => word.bbox.y0));
     const x1 = Math.max(...row.words.map(word => word.bbox.x1));
     const y1 = Math.max(...row.words.map(word => word.bbox.y1));
+    const headingText = row.words.map(word => word.__visualText ?? word.text).join(' ').trim();
+    const normalizedHeadingText = headingText.replace(/[^\p{L}\p{N}\s]/gu, ' ').replace(/\s+/g, ' ').trim();
+    // This common salutation is usually styled (often underlined) as artwork. Keep the source
+    // pixels rather than replacing a well-recognized heading with a generic OCR font.
+    const conventionalLetterHeading = /^To Whom It May Concern$/.test(normalizedHeadingText);
+    const looksLikeCenteredHeading = conventionalLetterHeading;
+    if (looksLikeCenteredHeading) row.words.forEach(word => preservedHeadingWords.add(word));
     if (hasProtectedArtwork(original, width, height, { x0, y0, x1, y1 })) {
       row.words.forEach(word => artworkProtectedWords.add(word));
     }
@@ -432,7 +380,14 @@ export function cleanOcrGlyphs(canvas, words) {
     const first = words[0]; const nextText = words[1]?.text?.trim() || '';
     const firstWidth = first ? first.bbox.x1 - first.bbox.x0 : 0;
     const firstHeight = first ? Math.max(1, first.bbox.y1 - first.bbox.y0) : 1;
-    if (words.length >= 3 && first.text?.trim() === '|' && /^[a-z]/u.test(nextText)
+    const sentenceOpening = /^(?:This|The|A|An|These|Those|It|We|He|She|My|In|When|There|Our)$/u.test(nextText);
+    if (words.length >= 3 && first.text?.trim() === '|' && sentenceOpening
+        && firstWidth <= firstHeight * 0.5) {
+      // A scan speck or faint rule is often misread as a standalone bar before a paragraph.
+      // Do not turn it into a visible leading I when the next token begins a new sentence.
+      suppressedWords.add(first);
+      words.shift();
+    } else if (words.length >= 3 && first.text?.trim() === '|' && /^[a-z]/u.test(nextText)
         && alphaWordCount >= 3 && firstWidth <= firstHeight * 0.5) {
       first.__visualText = 'I';
     }
@@ -482,6 +437,7 @@ export function cleanOcrGlyphs(canvas, words) {
   // Leave the header image intact except for accurately labeled date/reference words.
   // The lower signature/footer band and body-adjacent artwork remain source pixels.
   const accepted = candidates.filter(word => {
+    if (suppressedWords.has(word) || preservedHeadingWords.has(word)) return false;
     const isHeaderMetadata = headerMetadataWords.has(word)
       || (dateWords.has(word) && word.bbox.y0 <= height * 0.22);
     if (isHeaderMetadata && word.bbox.y0 <= height * 0.22) {
@@ -598,7 +554,7 @@ export function cleanOcrGlyphs(canvas, words) {
     // Use confidently darker OCR-core pixels for the replacement color. Including every
     // antialias/background fringe in the median made text on faded scans nearly invisible.
     const colorInk = strongInk[0].length ? strongInk : ink;
-    const color = colorInk[0].length ? colorInk.map(channel => Math.round(lowerQuartile(channel)).toString(16).padStart(2, '0')).join('').toUpperCase() : '202020';
+    const color = colorInk[0].length ? colorInk.map(channel => Math.round(lowerInkQuantile(channel)).toString(16).padStart(2, '0')).join('').toUpperCase() : '202020';
     positioned.push({ text: (word.__visualText ?? word.text).trim(), left, top, right, bottom, color: color || '202020', lineIndex: lineIndexByWord.get(word) ?? positioned.length, paragraphIndex: paragraphIndexByWord.get(word) ?? positioned.length, baselineY: baselineByWord.get(word), headerMetadata, bold: boldByWord.get(word) ?? false });
   }
   context.putImageData(image, 0, 0);
@@ -664,7 +620,6 @@ export async function makePositionedPdfDocx(file, onProgress, {
         if (enhancedPixels) context.putImageData(sourcePixels, 0, 0);
       }
       const boxes = cleanOcrGlyphs(canvas, flattenOcrWordsWithLines(data));
-      if (normalizeBodyLayout) clearOcrBodyRows(canvas, boxes);
       const png = await new Promise((resolve, reject) => canvas.toBlob(blob => blob ? resolve(blob) : reject(new Error(`Could not render PDF page ${index} for Word export.`)), 'image/png'));
       const imageBytes = new Uint8Array(await png.arrayBuffer());
       canvas.width = 0; canvas.height = 0;

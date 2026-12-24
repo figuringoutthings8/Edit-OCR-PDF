@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { unzipSync } from 'fflate';
-import { clearOcrBodyRows, cleanOcrGlyphs, fitOcrLineFont, fitOcrWordBox, fitParagraphFontCaps, enforceMinimumOcrWordGaps, fitPageToWordLimits, makePositionedPdfDocx, normalizeJustifiedLayout, pdfViewportUnitsToPoints, scoreOcrWordQuality } from '../src/visualDocx.js';
+import { cleanOcrGlyphs, fitOcrLineFont, fitOcrWordBox, fitParagraphFontCaps, enforceMinimumOcrWordGaps, fitPageToWordLimits, makePositionedPdfDocx, normalizeJustifiedLayout, pdfViewportUnitsToPoints, scoreOcrWordQuality } from '../src/visualDocx.js';
 
 const onePixelPng = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/RZsAAAAASUVORK5CYII=', 'base64');
 
@@ -47,6 +47,21 @@ test('fits editable OCR words to their source glyph bounds instead of expanding 
   const scaled = fitOcrWordBox(box, renderScale, 0.5, 296, 413);
   assert.ok(Math.abs(scaled.x - fitted.x * 0.5) < 0.1);
   assert.ok(Math.abs(scaled.fontSize - fitted.fontSize * 0.5) < 0.1);
+});
+
+test('preserves a recognized letter greeting as original artwork instead of replacing its styling with OCR text', () => {
+  const canvas = new MockCanvas(); canvas.width = 700; canvas.height = 1000;
+  for (let y = 300; y < 326; y++) for (let x = 225; x < 475; x++) {
+    canvas.pixels.set([80, 80, 80, 255], (y * canvas.width + x) * 4);
+  }
+  const original = new Uint8ClampedArray(canvas.pixels);
+  const tokens = [';', 'To', 'Whom', 'It', 'May', 'Concern'];
+  const words = tokens.map((text, index) => ({
+    text, confidence: 98, __visualLineId: 'greeting', __visualParagraphId: 'body',
+    bbox: { x0: 225 + index * 40, y0: 300, x1: 260 + index * 40, y1: 326 },
+  }));
+  assert.deepEqual(cleanOcrGlyphs(canvas, words), []);
+  assert.deepEqual(canvas.pixels, original);
 });
 
 test('keeps only the date and Ref. No. editable while preserving the header stamp and rules', () => {
@@ -187,13 +202,13 @@ test('keeps header and footer OCR as page artwork while retaining body OCR as ed
 test('retains a short medium-confidence body word between reliable OCR words for editing', () => {
   const canvas = new MockCanvas(); canvas.width = 400; canvas.height = 200;
   const entries = [
-    ['To', 96], ['Whom', 95], ['It', 55], ['May', 96], ['Concern', 96],
+    ['A', 96], ['written', 95], ['notice', 95], ['is', 55], ['required', 96], ['here', 96],
   ].map(([text, confidence], index) => ({
-    text, confidence, __visualLineId: 'heading-line', __visualParagraphId: 'heading-paragraph',
-    bbox: { x0: 20 + index * 55, y0: 80, x1: 50 + index * 55, y1: 97 },
+    text, confidence, __visualLineId: 'body-line', __visualParagraphId: 'body-paragraph',
+    bbox: { x0: 20 + index * 45, y0: 80, x1: 50 + index * 45, y1: 97 },
   }));
   const positioned = cleanOcrGlyphs(canvas, entries);
-  assert.deepEqual(positioned.map(word => word.text), ['To', 'Whom', 'It', 'May', 'Concern']);
+  assert.deepEqual(positioned.map(word => word.text), ['A', 'written', 'notice', 'is', 'required', 'here']);
 });
 
 test('prefers Tesseract line membership over ink-box vertical-center clustering', () => {
@@ -217,6 +232,17 @@ test('corrects an isolated OCR vertical bar to the pronoun I in prose context', 
   const positioned = cleanOcrGlyphs(canvas, words);
   assert.equal(positioned[0].text, 'I');
   assert.deepEqual(positioned.slice(1).map(word => word.text), ['highly', 'recommend', 'him']);
+});
+
+test('drops a scan speck misread as a leading vertical bar before a sentence', () => {
+  const canvas = new MockCanvas(); canvas.width = 400; canvas.height = 400;
+  const words = ['|', 'This', 'certificate', 'has', 'been', 'issued'].map((text, index) => ({
+    text, confidence: 96, __visualLineId: 'paragraph-line', __visualParagraphId: 'paragraph',
+    bbox: { x0: 20 + index * 45, y0: 140, x1: 25 + index * 45, y1: 156 },
+  }));
+  const positioned = cleanOcrGlyphs(canvas, words);
+  assert.equal(positioned.some(word => word.text === '|' || word.text === 'I'), false);
+  assert.equal(positioned[0].text, 'This');
 });
 
 test('applies heading bold consistently to every word without adding an underline', () => {
@@ -254,46 +280,6 @@ test('keeps nearby light grayscale watermark artwork while still making scanned 
   assert.deepEqual(positioned.map(word => word.text), ['Body']);
   assert.equal(canvas.pixels[(45 * canvas.width + 17) * 4], 220);
   assert.equal(canvas.pixels[(45 * canvas.width + 38) * 4], 220);
-});
-
-test('clears original OCR body rows without changing letterhead or lower signatures', () => {
-  const canvas = new MockCanvas();
-  canvas.width = 40; canvas.height = 100;
-  for (let y = 30; y < 38; y++) for (let x = 8; x < 32; x++) {
-    const offset = (y * canvas.width + x) * 4;
-    canvas.pixels.set([75, 75, 75, 255], offset);
-  }
-  const headerBefore = Array.from(canvas.pixels.slice(5 * 40 * 4, 5 * 40 * 4 + 4));
-  const signatureBefore = Array.from(canvas.pixels.slice(80 * 40 * 4, 80 * 40 * 4 + 4));
-  clearOcrBodyRows(canvas, [
-    { lineIndex: 1, left: 8, right: 20, top: 30, bottom: 38 },
-    { lineIndex: 1, left: 21, right: 32, top: 30, bottom: 38 },
-    { lineIndex: 2, left: 8, right: 15, top: 75, bottom: 82 },
-    { lineIndex: 3, left: 8, right: 15, top: 10, bottom: 17, headerMetadata: true },
-  ]);
-  const bodyPixel = (31 * canvas.width + 10) * 4;
-  assert.ok(canvas.pixels[bodyPixel] > 200, 'underlying body text is replaced with nearby paper tone');
-  assert.deepEqual(Array.from(canvas.pixels.slice(5 * 40 * 4, 5 * 40 * 4 + 4)), headerBefore);
-  assert.deepEqual(Array.from(canvas.pixels.slice(80 * 40 * 4, 80 * 40 * 4 + 4)), signatureBefore);
-
-  const stamped = new MockCanvas();
-  stamped.width = 40; stamped.height = 100;
-  for (let y = 30; y < 38; y++) for (let x = 8; x < 32; x++) {
-    stamped.pixels.set([75, 75, 75, 255], (y * stamped.width + x) * 4);
-  }
-  for (let y = 31; y < 36; y++) for (let x = 18; x < 22; x++) {
-    stamped.pixels.set([205, 45, 55, 255], (y * stamped.width + x) * 4);
-  }
-  const stampPixel = (32 * stamped.width + 19) * 4;
-  const textPixel = (32 * stamped.width + 10) * 4;
-  const originalStamp = Array.from(stamped.pixels.slice(stampPixel, stampPixel + 4));
-  const originalText = Array.from(stamped.pixels.slice(textPixel, textPixel + 4));
-  clearOcrBodyRows(stamped, [
-    { lineIndex: 1, left: 8, right: 20, top: 30, bottom: 38 },
-    { lineIndex: 1, left: 21, right: 32, top: 30, bottom: 38 },
-  ]);
-  assert.deepEqual(Array.from(stamped.pixels.slice(stampPixel, stampPixel + 4)), originalStamp);
-  assert.deepEqual(Array.from(stamped.pixels.slice(textPixel, textPixel + 4)), originalText);
 });
 
 test('normalizes OCR body margins, justifies full lines, leaves final lines ragged, and evens leading', () => {

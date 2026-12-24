@@ -406,6 +406,21 @@ def test_ocr_corrects_an_isolated_bar_misread_as_the_pronoun_i():
     table = [(10, 100, 14, 120, "|"), (20, 100, 60, 120, "123"), (70, 100, 130, 120, "456")]
     assert visual_converter._correct_isolated_vertical_bar(table)[0][4] == "|"
 
+    paragraph = [(10, 100, 14, 120, "|"), (20, 100, 60, 120, "This"), (70, 100, 130, 120, "certificate"), (140, 100, 190, 120, "stands")]
+    assert [word[4] for word in visual_converter._correct_isolated_vertical_bar(paragraph)] == ["This", "certificate", "stands"]
+
+
+def test_common_letter_greeting_is_left_as_source_artwork_even_when_ocr_boxes_are_off_center():
+    words = [
+        (168, 587, 173, 590, ";", 96),
+        (360, 587, 390, 631, "To", 98),
+        (400, 587, 475, 631, "Whom", 98),
+        (485, 587, 520, 631, "It", 98),
+        (530, 587, 600, 631, "May", 98),
+        (610, 587, 928, 631, "Concern", 98),
+    ]
+    assert visual_converter._is_centered_heading(words, 1653, 2339)
+
 
 def test_ocr_word_textbox_is_clamped_inside_all_page_edges():
     x, y, width, height, _font_size = visual_converter.fit_ocr_word_textbox(

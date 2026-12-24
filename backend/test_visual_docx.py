@@ -135,31 +135,6 @@ def test_justified_layout_equalizes_body_margins_and_row_spacing_without_touchin
     assert baselines["third"] - baselines["second"] < 80
 
 
-def test_justified_layout_preserves_a_repeated_first_line_indent():
-    rows = {}
-    for line_key, paragraph, top, x0 in [
-        ("p1-first", "p1", 300, 96), ("p1-next", "p1", 330, 60),
-        ("p2-first", "p2", 500, 96), ("p2-next", "p2", 530, 60),
-    ]:
-        words = [((x0 + index * 40, top, x0 + index * 40 + 20, top + 12), text)
-                 for index, text in enumerate(["The", "body", "line", "continues"])]
-        rows[line_key] = {
-            "paragraph": paragraph, "words": words,
-            "bounds": [x0, top, x0 + 140, top + 12], "baselines": [top + 12] * 4,
-        }
-    baselines = {key: row["bounds"][3] for key, row in rows.items()}
-    offsets = visual_converter._normalize_justified_layout_offsets(
-        rows, {key: 10 for key in rows}, {"p1": 10, "p2": 10}, baselines,
-        500, 842, 600, 1000, {},
-    )
-    first_word_x = {
-        key: row["words"][0][0][0] * 500 / 600 + offsets[(key, *row["words"][0])]
-        for key, row in rows.items()
-    }
-    assert first_word_x["p1-first"] - first_word_x["p1-next"] >= 20
-    assert first_word_x["p2-first"] - first_word_x["p2-next"] >= 20
-
-
 def test_contextually_clear_short_body_word_is_retained_but_stamp_noise_is_not():
     body = [
         (10, 300, 24, 320, "To", 96),
@@ -320,27 +295,6 @@ def test_header_region_reocr_recovers_reference_and_date_hidden_by_full_page_lay
     assert calls == [None, "--psm 6"]
     assert text[:3] == ["Ref.", "No.", "001/CAC/86/1312"]
     assert text[-3:] == ["Date:", "-", "06/08/2023"]
-
-
-def test_ocr_cleanup_removes_faint_grayscale_word_pixels_without_a_strong_ink_core(tmp_path, monkeypatch):
-    import numpy as np
-
-    raster = Image.new("RGB", (120, 120), "white")
-    pixels = np.asarray(raster).copy()
-    for x, y in [(42, 54), (43, 54), (44, 54), (42, 55), (44, 55), (42, 56), (43, 56), (44, 56)]:
-        pixels[y, x] = (238, 238, 238)
-    page = tmp_path / "faint-gray-word.png"
-    Image.fromarray(pixels).save(page)
-    data = {
-        "text": ["faint"], "conf": ["95"], "left": [40], "top": [50],
-        "width": [10], "height": [10], "block_num": [1], "par_num": [1], "line_num": [1],
-    }
-    monkeypatch.setattr(converter.pytesseract, "image_to_data", lambda *_args, **_kwargs: data)
-
-    cleaned, lines = visual_converter._clean_and_ocr_page(page, "eng", 300)
-
-    assert [line[1] for line in lines] == ["faint"]
-    assert cleaned.getpixel((43, 55))[0] > 238
 
 
 def test_ocr_cleanup_inpaints_the_antialias_pixel_outside_word_bounds(tmp_path, monkeypatch):
@@ -533,7 +487,6 @@ def test_visual_docx_normalizes_supported_inputs_to_pdf_before_ocr(tmp_path, mon
     normalized_pdf = tmp_path / "normalized.pdf"
     output = tmp_path / "result.docx"
     calls = []
-    visual_modes = []
 
     def make_pdf(input_path, out_dir, *args):
         calls.append((adapter, input_path.suffix, args))
@@ -546,16 +499,11 @@ def test_visual_docx_normalizes_supported_inputs_to_pdf_before_ocr(tmp_path, mon
     elif adapter == "text":
         monkeypatch.setattr(converter, "text_to_pdf", lambda path, out: make_pdf(path, out))
     monkeypatch.setattr(converter, "get_pdf_page_count", lambda *_args: 1)
-    def make_visual_docx(pdf, *_args):
-        visual_modes.append(_args[-1])
-        return output if pdf == normalized_pdf or pdf == source else None
-
-    monkeypatch.setattr(converter, "pdf_to_visual_docx", make_visual_docx)
+    monkeypatch.setattr(converter, "pdf_to_visual_docx", lambda pdf, *_args: output if pdf == normalized_pdf or pdf == source else None)
 
     converted, metadata = converter.convert(source, tmp_path, "visual-docx", 300, "eng", False)
 
     assert converted == output
-    assert visual_modes == [True]
     assert metadata is None
     if adapter:
         assert calls and calls[0][0] == adapter

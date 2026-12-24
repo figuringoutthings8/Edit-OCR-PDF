@@ -607,9 +607,7 @@ export async function makePositionedPdfDocx(file, onProgress, {
   })) : null;
   const pdf = await pdfDocument(file);
   if (pdf.numPages > 20) throw new Error('Visual Word export is limited to 20 pages in browser mode. Use a shorter PDF.');
-  // Always clean the source glyph pixels before placing editable OCR text; otherwise the
-  // visual (non-normalized) export can retain gray glyph halos under its replacement text.
-  const cv = await loadOpenCv();
+  const cv = normalizeBodyLayout ? await loadOpenCv() : null;
   const sections = [];
   let activePage = 1;
   let renderedPixels = 0;

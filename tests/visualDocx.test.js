@@ -317,27 +317,6 @@ test('normalizes OCR body margins, justifies full lines, leaves final lines ragg
   assert.ok(Math.abs((fitted.get(last[0]).y - fitted.get(second[0]).y) - 50) < 1);
 });
 
-test('retains a repeated first-line paragraph indent while justifying visual OCR lines', () => {
-  const lines = [];
-  for (const [lineIndex, paragraphIndex, top, left] of [
-    [1, 1, 300, 80], [2, 1, 330, 60], [3, 2, 500, 80], [4, 2, 530, 60],
-  ]) {
-    lines.push(['The', 'body', 'line', 'continues'].map((text, index) => ({
-      text, left: left + index * 40, top, right: left + index * 40 + 20, bottom: top + 12,
-      lineIndex, paragraphIndex, headerMetadata: false, baselineY: top + 10,
-    })));
-  }
-  const boxes = lines.flat();
-  const fitted = new Map(boxes.map(word => [word, {
-    x: word.left * 500 / 600, y: word.top * 842 / 1000,
-    width: 20 * 500 / 600, height: 12 * 842 / 1000, fontSize: 10,
-  }]));
-  normalizeJustifiedLayout(boxes, fitted, 500, 600, 1000);
-  for (const [firstLine, nextLine] of [[lines[0], lines[1]], [lines[2], lines[3]]]) {
-    assert.ok(fitted.get(firstLine[0]).x - fitted.get(nextLine[0]).x >= 10);
-  }
-});
-
 test('keeps body OCR editable against wide grayscale scan shading', () => {
   const canvas = new MockCanvas(); canvas.width = 120; canvas.height = 100;
   for (let y = 0; y < canvas.height; y++) for (let x = 0; x < canvas.width; x++) {

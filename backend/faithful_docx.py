@@ -162,40 +162,23 @@ def _normalize_justified_layout_offsets(ocr_lines, line_candidates, paragraph_si
     if body_width <= page_width_pt * 0.2:
         return existing_offsets
 
-    rows_by_paragraph = {}
     for row in body_rows:
-        rows_by_paragraph.setdefault(row["row"]["paragraph"], []).append(row)
-    observed_indents = []
-    for paragraph_rows in rows_by_paragraph.values():
-        paragraph_rows.sort(key=lambda row: line_baselines.get(row["key"], row["row"]["bounds"][1]))
-        if len(paragraph_rows) < 2:
-            continue
-        interior_left = float(np.median([row["left"] for row in paragraph_rows[1:]]))
-        indent = paragraph_rows[0]["left"] - interior_left
-        if 2 < indent < page_width_pt * 0.08:
-            observed_indents.append(indent)
-    first_line_indent = float(np.median(observed_indents)) if len(observed_indents) >= 2 else 0.0
-
-    for paragraph_rows in rows_by_paragraph.values():
-        paragraph_rows.sort(key=lambda row: line_baselines.get(row["key"], row["row"]["bounds"][1]))
-        for line_index, row in enumerate(paragraph_rows):
-            words = row["words"]
-            positions = [fit[0] + existing_offsets.get((row["key"], box, word), 0.0)
-                         for (box, word), fit in zip(words, row["fitted"])]
-            widths = [fit[2] for fit in row["fitted"]]
-            source_width = row["right"] - row["left"]
-            full_line = source_width >= body_width * 0.72
-            target_left = body_left + (first_line_indent if line_index == 0 else 0.0)
-            gap = (body_right - target_left - sum(widths)) / max(1, len(words) - 1)
-            if full_line and 0 <= gap <= row["font"] * 2.5:
-                cursor = target_left
-                for (box, word), fitted in zip(words, row["fitted"]):
-                    existing_offsets[(row["key"], box, word)] = cursor - fitted[0]
-                    cursor += fitted[2] + gap
-            else:
-                shift = target_left - positions[0]
-                for (box, word), position, fitted in zip(words, positions, row["fitted"]):
-                    existing_offsets[(row["key"], box, word)] = position + shift - fitted[0]
+        words = row["words"]
+        positions = [fit[0] + existing_offsets.get((row["key"], box, word), 0.0)
+                     for (box, word), fit in zip(words, row["fitted"])]
+        widths = [fit[2] for fit in row["fitted"]]
+        source_width = row["right"] - row["left"]
+        full_line = source_width >= body_width * 0.72
+        gap = (body_right - body_left - sum(widths)) / max(1, len(words) - 1)
+        if full_line and 0 <= gap <= row["font"] * 2.5:
+            cursor = body_left
+            for (box, word), fitted in zip(words, row["fitted"]):
+                existing_offsets[(row["key"], box, word)] = cursor - fitted[0]
+                cursor += fitted[2] + gap
+        else:
+            shift = body_left - positions[0]
+            for (box, word), position, fitted in zip(words, positions, row["fitted"]):
+                existing_offsets[(row["key"], box, word)] = position + shift - fitted[0]
 
     # Equalize OCR line spacing to the page's median body leading. Retain a slightly larger
     # gap where the scan shows a paragraph break rather than moving all rows into one block.
@@ -718,26 +701,6 @@ def _clean_and_ocr_page(image_path: Path, language: str, dpi: int):
         contrast = np.max(np.abs(delta), axis=2)
         core_pixels = (contrast > 100)
         if not np.any(core_pixels):
-            # Faded scans may contain no strong-ink core at all. Remove only connected,
-            # neutral-gray pixels inside the OCR word box; the area cap avoids erasing
-            # broad paper shading or lightly printed artwork.
-            yy, xx = np.ogrid[top:bottom, left:right]
-            inside_word = (xx >= x0) & (xx < x1) & (yy >= y0) & (yy < y1)
-            pixel_chroma = roi_rgb.max(axis=2) - roi_rgb.min(axis=2)
-            background_chroma = float(np.max(background) - np.min(background))
-            darkness = np.mean(delta, axis=2)
-            faint = inside_word & (pixel_chroma <= 28) & (darkness >= 14) & (darkness <= 100)
-            if background_chroma <= 28 and np.any(faint):
-                count, labels = cv2.connectedComponents(faint.astype(np.uint8), connectivity=8)
-                component_sizes = np.bincount(labels.ravel(), minlength=count)
-                keep_labels = np.flatnonzero(component_sizes >= 3)
-                keep_labels = keep_labels[keep_labels != 0]
-                faint_glyphs = np.isin(labels, keep_labels)
-                box_area = max(1, (x1 - x0) * (y1 - y0))
-                if 3 <= int(faint_glyphs.sum()) <= box_area * 0.55:
-                    mask[top:bottom, left:right] = np.maximum(
-                        mask[top:bottom, left:right], faint_glyphs.astype(np.uint8) * 255
-                    )
             continue
         ink_direction = np.median(delta[core_pixels], axis=0).astype(np.float32)
         direction_length = float(np.linalg.norm(ink_direction))
@@ -762,8 +725,8 @@ def _clean_and_ocr_page(image_path: Path, language: str, dpi: int):
             # into adjacent stamps, signatures, or other page artwork.
             expanded = cv2.dilate(glyphs.astype(np.uint8), np.ones((3, 3), np.uint8), iterations=3) > 0
             yy, xx = np.ogrid[top:bottom, left:right]
-            # Include a one-pixel neutral antialias halo beyond OCR bounds, without
-            # clearing nearby neutral page artwork.
+            # Include a one-pixel neutral antialias halo beyond the OCR bounds so moved
+            # replacement text does not leave the original glyph fringe as a shadow.
             inside_word = (xx >= x0 - 1) & (xx < x1 + 1) & (yy >= y0 - 1) & (yy < y1 + 1)
             pixel_chroma = roi_rgb.max(axis=2) - roi_rgb.min(axis=2)
             background_chroma = float(np.max(background) - np.min(background))

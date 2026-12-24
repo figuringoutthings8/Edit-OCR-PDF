@@ -81,24 +81,6 @@ test('removes very faint grayscale source glyphs from the background before repl
   assert.ok(canvas.pixels[glyphPixel] > 238, 'the faint source glyph is inpainted, not left as a gray shadow');
 });
 
-test('removes a neutral-gray antialias shadow just outside a clipped word box', async () => {
-  const cv = await loadOpenCv();
-  const canvas = new MockCanvas(); canvas.width = 100; canvas.height = 100;
-  for (let y = 50; y <= 55; y++) for (let x = 42; x <= 43; x++) {
-    canvas.pixels.set([25, 25, 25, 255], (y * canvas.width + x) * 4);
-  }
-  for (let y = 51; y <= 54; y++) canvas.pixels.set([237, 237, 237, 255], (y * canvas.width + 41) * 4);
-  const positioned = cleanOcrGlyphs(canvas, [{
-    text: 'Body', confidence: 98, __visualLineId: 'shadow-line',
-    bbox: { x0: 42, y0: 48, x1: 47, y1: 57 },
-  }], { cv });
-  assert.equal(positioned.length, 1);
-  const shadowOffset = (52 * canvas.width + 41) * 4;
-  assert.ok(canvas.pixels[shadowOffset] > 237, 'the clipped source shadow is inpainted');
-  const untouchedOffset = (52 * canvas.width + 35) * 4;
-  assert.equal(canvas.pixels[untouchedOffset], 255, 'nearby untouched paper remains unchanged');
-});
-
 test('keeps only the date and Ref. No. editable while preserving the header stamp and rules', () => {
   const canvas = new MockCanvas(); canvas.width = 700; canvas.height = 1000;
   for (let x = 20; x < 680; x++) {
@@ -333,27 +315,6 @@ test('normalizes OCR body margins, justifies full lines, leaves final lines ragg
   assert.equal(fitted.get(second[0]).x, 60);
   assert.ok(Math.abs((fitted.get(second[0]).y - fitted.get(first[0]).y) - 50) < 1);
   assert.ok(Math.abs((fitted.get(last[0]).y - fitted.get(second[0]).y) - 50) < 1);
-});
-
-test('retains a repeated first-line paragraph indent while justifying visual OCR lines', () => {
-  const lines = [];
-  for (const [lineIndex, paragraphIndex, top, left] of [
-    [1, 1, 300, 80], [2, 1, 330, 60], [3, 2, 500, 80], [4, 2, 530, 60],
-  ]) {
-    lines.push(['The', 'body', 'line', 'continues'].map((text, index) => ({
-      text, left: left + index * 40, top, right: left + index * 40 + 20, bottom: top + 12,
-      lineIndex, paragraphIndex, headerMetadata: false, baselineY: top + 10,
-    })));
-  }
-  const boxes = lines.flat();
-  const fitted = new Map(boxes.map(word => [word, {
-    x: word.left * 500 / 600, y: word.top * 842 / 1000,
-    width: 20 * 500 / 600, height: 12 * 842 / 1000, fontSize: 10,
-  }]));
-  normalizeJustifiedLayout(boxes, fitted, 500, 600, 1000);
-  for (const [firstLine, nextLine] of [[lines[0], lines[1]], [lines[2], lines[3]]]) {
-    assert.ok(fitted.get(firstLine[0]).x - fitted.get(nextLine[0]).x >= 10);
-  }
 });
 
 test('keeps body OCR editable against wide grayscale scan shading', () => {

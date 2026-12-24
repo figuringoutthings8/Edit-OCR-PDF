@@ -81,6 +81,24 @@ test('removes very faint grayscale source glyphs from the background before repl
   assert.ok(canvas.pixels[glyphPixel] > 238, 'the faint source glyph is inpainted, not left as a gray shadow');
 });
 
+test('removes a neutral-gray antialias shadow just outside a clipped word box', async () => {
+  const cv = await loadOpenCv();
+  const canvas = new MockCanvas(); canvas.width = 100; canvas.height = 100;
+  for (let y = 50; y <= 55; y++) for (let x = 42; x <= 43; x++) {
+    canvas.pixels.set([25, 25, 25, 255], (y * canvas.width + x) * 4);
+  }
+  for (let y = 51; y <= 54; y++) canvas.pixels.set([237, 237, 237, 255], (y * canvas.width + 41) * 4);
+  const positioned = cleanOcrGlyphs(canvas, [{
+    text: 'Body', confidence: 98, __visualLineId: 'shadow-line',
+    bbox: { x0: 42, y0: 48, x1: 47, y1: 57 },
+  }], { cv });
+  assert.equal(positioned.length, 1);
+  const shadowOffset = (52 * canvas.width + 41) * 4;
+  assert.ok(canvas.pixels[shadowOffset] > 237, 'the clipped source shadow is inpainted');
+  const untouchedOffset = (52 * canvas.width + 35) * 4;
+  assert.equal(canvas.pixels[untouchedOffset], 255, 'nearby untouched paper remains unchanged');
+});
+
 test('keeps only the date and Ref. No. editable while preserving the header stamp and rules', () => {
   const canvas = new MockCanvas(); canvas.width = 700; canvas.height = 1000;
   for (let x = 20; x < 680; x++) {

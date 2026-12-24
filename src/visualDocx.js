@@ -529,7 +529,7 @@ export function cleanOcrGlyphs(canvas, words, { cv } = {}) {
       }
     }
     // Pull in a limited low-contrast halo only inside the OCR glyph box. This catches
-    // antialias remnants that form a visible shadow, without expanding into neighboring artwork.
+    // antialias remnants without expanding into nearby artwork.
     const strongGlyphs = new Uint8Array(visited);
     for (let y = top; y < bottom; y++) for (let x = left; x < right; x++) {
       const local = (y - regionTop) * regionWidth + x - regionLeft;

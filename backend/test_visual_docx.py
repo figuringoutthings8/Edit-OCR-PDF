@@ -347,7 +347,7 @@ def test_ocr_cleanup_inpaints_the_antialias_pixel_outside_word_bounds(tmp_path, 
     raster = Image.new("RGB", (200, 300), "white")
     draw = ImageDraw.Draw(raster)
     draw.rectangle((42, 152, 75, 177), fill=(60, 60, 60))
-    draw.point((39, 160), fill=(130, 130, 130))  # one-pixel antialias shadow outside OCR box
+    draw.point((39, 160), fill=(130, 130, 130))  # one-pixel antialias halo outside OCR box
     page = tmp_path / "edge-shadow.png"
     raster.save(page)
     data = {

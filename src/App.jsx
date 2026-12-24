@@ -1,9 +1,10 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { unzipSync } from 'fflate';
 import { flattenOcrWords } from './ocrWords.js';
 import { makePositionedPdfDocx } from './visualDocx.js';
 import { isConversionServerLimitError } from './serverErrors.js';
 import {
-  ArrowDownToLine, ArrowLeftRight, ArrowRight, BadgeCheck, BookOpenText, Check,
+  AlignJustify, ArrowDownToLine, ArrowLeftRight, ArrowRight, BadgeCheck, BookOpenText, Check,
   ChevronDown, CircleHelp, CloudOff, FileImage, FileInput, FileOutput,
   FileSearch, FileText, Files, Image, LockKeyhole, Menu, MoreHorizontal, ScanText,
   Server, ShieldCheck, Sparkles, Upload, X, Zap
@@ -28,6 +29,7 @@ const TOOL_GROUPS = [
     { id: 'pdf-image', label: 'PDF to JPG', icon: FileImage, accepts: '.pdf', formats: 'PDF', tone: 'orange' },
     { id: 'pdf-png', label: 'PDF to PNG · 200 DPI', icon: FileImage, accepts: '.pdf', formats: 'PDF', tone: 'violet' },
     { id: 'pdf-visual-docx', label: 'Any document to Word (visual)', icon: BookOpenText, accepts: '.pdf,.doc,.docx,.odt,.rtf,.ppt,.pptx,.odp,.xls,.xlsx,.ods,.csv,.txt,.md,.png,.jpg,.jpeg,.webp,.tif,.tiff,.bmp', formats: 'PDF, Office, images, TXT, MD', tone: 'pink' },
+    { id: 'pdf-justify-docx', label: 'Auto-justify OCR · Word + PDF', icon: AlignJustify, accepts: '.pdf,.doc,.docx,.odt,.rtf,.ppt,.pptx,.odp,.xls,.xlsx,.ods,.csv,.txt,.md,.png,.jpg,.jpeg,.webp,.tif,.tiff,.bmp', formats: 'PDF, Office, images, TXT, MD', tone: 'pink' },
     { id: 'pdf-text', label: 'PDF to Word (editable)', icon: BookOpenText, accepts: '.pdf', formats: 'PDF', tone: 'blue' },
   ]},
   { title: 'OCR & edit', tools: [
@@ -43,6 +45,7 @@ const toolDescriptions = {
   'pdf-image': 'Export every PDF page as a high-resolution JPG.',
   'pdf-png': 'Lossless PNG page renders at 200 DPI; unlike JPG, PNG adds no compression artifacts.',
   'pdf-visual-docx': 'Convert PDFs, Office documents, spreadsheets, presentations, images, and text files into a page-faithful Word copy. Preserve rendered page size, padding, margins, letterhead, logos, watermarks, signatures, and images as artwork; keep the letter body and recognized dates editable with OCR.',
+  'pdf-justify-docx': 'Create a separate justified-layout DOCX and matching PDF. Preserve page artwork and use OCR to normalize body margins, justify full text lines, and regularize line and paragraph spacing; header dates remain editable in Word.',
   'pdf-text': 'Rebuild selectable PDF text; if a page is a scan, run local OCR and export editable text. Layout may change.',
   'ocr-pdf': 'Recognize scanned pages and add a hidden, searchable text layer.',
   'ocr-image': 'Read text from an image and edit or export the result.',
@@ -270,7 +273,7 @@ async function getOcrWorker(logger) {
 async function convertOnSelfHostedServer({ file, files = [file], tool, baseUrl, apiKey, onProgress, setOcrText }) {
   const targetByTool = {
     'image-pdf': 'pdf', 'word-pdf': 'pdf', 'text-pdf': 'pdf', 'pdf-image': 'jpg',
-    'pdf-png': 'png', 'pdf-visual-docx': 'visual-docx', 'pdf-text': 'docx', 'ocr-pdf': 'searchable-pdf', 'ocr-image': 'txt',
+    'pdf-png': 'png', 'pdf-visual-docx': 'visual-docx', 'pdf-justify-docx': 'visual-docx-justify', 'pdf-text': 'docx', 'ocr-pdf': 'searchable-pdf', 'ocr-image': 'txt',
   };
   const target = targetByTool[tool.id];
   if (!target) throw new Error('This conversion is not supported by the self-hosted engine.');
@@ -293,8 +296,8 @@ async function convertOnSelfHostedServer({ file, files = [file], tool, baseUrl, 
   else form.append('file', file);
   form.append('target', target);
   if (target === 'png' || target === 'jpg') form.append('dpi', String(Math.min(200, maxDpi)));
-  if (target === 'visual-docx') form.append('dpi', String(Math.min(Number(serverLimits.visual_docx_dpi) || 200, maxDpi)));
-  if (target === 'searchable-pdf' || target === 'visual-docx' || (target === 'docx' && tool.id === 'pdf-text') || (target === 'txt' && tool.id === 'ocr-image')) {
+  if (target === 'visual-docx' || target === 'visual-docx-justify') form.append('dpi', String(Math.min(Number(serverLimits.visual_docx_dpi) || 200, maxDpi)));
+  if (target === 'searchable-pdf' || target === 'visual-docx' || target === 'visual-docx-justify' || (target === 'docx' && tool.id === 'pdf-text') || (target === 'txt' && tool.id === 'ocr-image')) {
     const languages = Array.isArray(serverLimits.ocr_languages) ? serverLimits.ocr_languages : [];
     form.append('language', languages.includes('eng') ? 'eng' : (languages[0] || 'eng'));
   }
@@ -306,11 +309,26 @@ async function convertOnSelfHostedServer({ file, files = [file], tool, baseUrl, 
     let detail = `Self-hosted converter returned ${response.status}.`;
     try { detail = (await response.json()).detail || detail; } catch { /* retain status */ }
     const conversionError = new Error(detail);
-    if (target === 'visual-docx' && isConversionServerLimitError(detail)) conversionError.code = 'SERVER_TIMEOUT';
+    if (['visual-docx', 'visual-docx-justify'].includes(target) && isConversionServerLimitError(detail)) conversionError.code = 'SERVER_TIMEOUT';
     throw conversionError;
   }
   onProgress(88);
   const blob = await response.blob();
+  if (tool.id === 'pdf-justify-docx') {
+    const archive = unzipSync(new Uint8Array(await blob.arrayBuffer()));
+    const items = Object.entries(archive)
+      .filter(([name]) => /\.(docx|pdf)$/i.test(name))
+      .map(([archiveName, bytes]) => {
+        const name = archiveName.split('/').pop();
+        const type = name.toLowerCase().endsWith('.docx')
+          ? 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+          : 'application/pdf';
+        return { name, blob: new Blob([bytes], { type }) };
+      });
+    if (items.length !== 2) throw new Error('The server did not return both the justified DOCX and PDF files.');
+    onProgress(100);
+    return { items, label: 'Justified layout ready in Word and PDF; original artwork preserved' };
+  }
   const disposition = response.headers.get('Content-Disposition') || '';
   const encoded = disposition.match(/filename\*=UTF-8''([^;]+)/i)?.[1];
   const quoted = disposition.match(/filename="?([^";]+)"?/i)?.[1];
@@ -412,23 +430,33 @@ export default function App() {
     const progressCb = n => setProgress(Math.max(0, Math.min(100, n)));
     try {
       let output;
-      if (engineMode === 'server' && activeTool.id === 'pdf-visual-docx') {
+      if (engineMode === 'server' && ['pdf-visual-docx', 'pdf-justify-docx'].includes(activeTool.id)) {
         try {
           output = await convertOnSelfHostedServer({ file, files: batchFiles, tool: activeTool, baseUrl: engineBase, apiKey, onProgress: progressCb, setOcrText });
         } catch (serverError) {
-          // If the server is unreachable or times out, build the same artwork-preserving DOCX in-browser.
+          // If the server is unreachable or times out, build supported page-artwork output locally.
           // Do not hide HTTP/conversion errors such as unsupported files or server page limits.
           if (!canRunVisualLocally(serverError)) throw serverError;
           setLocalFallback(true);
-          console.warn('Visual DOCX server connection failed; creating a supported input locally in this browser.', serverError);
+          console.warn('Visual Word server connection failed; creating a supported input locally in this browser.', serverError);
           const visualPdf = await visualPdfFromInput(file);
-          const blob = await makePositionedPdfDocx(visualPdf, progressCb, { pdfDocument, getOcrWorker });
-          output = {
-            blob, name: outputName(file.name, 'docx'),
-            label: serverError.code === 'SERVER_TIMEOUT'
-              ? 'Created locally in this browser after the server conversion limit was reached'
-              : 'Created locally in this browser after the conversion server could not be reached',
-          };
+          if (activeTool.id === 'pdf-justify-docx') {
+            const { docxBlob, pdfBlob } = await makePositionedPdfDocx(visualPdf, progressCb, {
+              pdfDocument, getOcrWorker, normalizeBodyLayout: true, returnPdf: true,
+            });
+            output = { items: [
+              { name: outputName(file.name, 'justified.docx'), blob: docxBlob },
+              { name: outputName(file.name, 'justified.pdf'), blob: pdfBlob },
+            ], label: 'Justified layout ready in Word and PDF; original artwork preserved' };
+          } else {
+            const blob = await makePositionedPdfDocx(visualPdf, progressCb, { pdfDocument, getOcrWorker });
+            output = {
+              blob, name: outputName(file.name, 'docx'),
+              label: serverError.code === 'SERVER_TIMEOUT'
+                ? 'Created locally in this browser after the server conversion limit was reached'
+                : 'Created locally in this browser after the conversion server could not be reached',
+            };
+          }
         }
       } else if (engineMode === 'server') {
         output = await convertOnSelfHostedServer({ file, files: batchFiles, tool: activeTool, baseUrl: engineBase, apiKey, onProgress: progressCb, setOcrText });
@@ -462,6 +490,17 @@ export default function App() {
           const visualPdf = await visualPdfFromInput(file);
           const blob = await makePositionedPdfDocx(visualPdf, progressCb, { pdfDocument, getOcrWorker });
           output = { blob, name: outputName(file.name, 'docx'), label: 'Visual Word copy created with positioned editable OCR text over the page artwork (review OCR)' };
+          break;
+        }
+        case 'pdf-justify-docx': {
+          const visualPdf = await visualPdfFromInput(file);
+          const { docxBlob, pdfBlob } = await makePositionedPdfDocx(visualPdf, progressCb, {
+            pdfDocument, getOcrWorker, normalizeBodyLayout: true, returnPdf: true,
+          });
+          output = { items: [
+            { name: outputName(file.name, 'justified.docx'), blob: docxBlob },
+            { name: outputName(file.name, 'justified.pdf'), blob: pdfBlob },
+          ], label: 'Justified layout ready in Word and PDF; original artwork preserved' };
           break;
         }
         case 'pdf-text': {
@@ -540,15 +579,15 @@ export default function App() {
         <section className="workspace-grid">
           <div className="panel convert-panel">
             <div className="panel-heading"><div><span className={`heading-icon ${activeTool.tone}`}><activeTool.icon size={19}/></span><div><h2>{activeTool.label}</h2><p>{activeTool.id === 'word-pdf' && engineMode === 'server' ? 'Rendered by your self-hosted LibreOffice engine; fonts/layout can differ from Microsoft Office.' : activeTool.id === 'word-pdf' ? toolDescriptions[activeTool.id] : activeTool.id === 'pdf-text' && engineMode === 'server' ? 'Reconstruct PDF layout into DOCX with your self-hosted PDF converter.' : toolDescriptions[activeTool.id]}</p></div></div><button className="more-btn" title="More options" aria-label="More conversion options" aria-expanded={toolMenuOpen} onClick={() => setToolMenuOpen(open => !open)}><MoreHorizontal size={20}/></button>{toolMenuOpen && <div className="tool-options-menu" role="menu"><button role="menuitem" disabled={!file || busy} onClick={clearCurrent}>Clear selected file</button><button role="menuitem" onClick={() => { setServerPanel(true); setToolMenuOpen(false); }}>Engine settings</button><button role="menuitem" onClick={() => { document.getElementById('privacy-note')?.scrollIntoView({ behavior: 'smooth' }); setToolMenuOpen(false); }}>Help & privacy</button></div>}</div>
-            {activeTool.id === 'pdf-visual-docx' && engineMode !== 'server' && <div className="engine-mode-hint">PDFs, supported images, TXT, and MD can run locally with bundled English OCR. DOC/DOCX, spreadsheets, presentations, and other Office files need the self-hosted engine to render their original page setup. Text recognition may need correction.</div>}
+            {['pdf-visual-docx', 'pdf-justify-docx'].includes(activeTool.id) && engineMode !== 'server' && <div className="engine-mode-hint">PDFs, supported images, TXT, and MD can run locally with bundled English OCR. DOC/DOCX, spreadsheets, presentations, and other Office files need the self-hosted engine to render their original page setup. Text recognition may need correction; the justified-layout feature creates a separate Word + PDF copy.</div>}
             {!file ? <div className={`dropzone ${dragging ? 'drag-over' : ''}`} onDragOver={e => { e.preventDefault(); setDragging(true); }} onDragLeave={() => setDragging(false)} onDrop={onDrop} onClick={() => inputRef.current?.click()} role="button" tabIndex={0} onKeyDown={e => e.key === 'Enter' && inputRef.current?.click()}>
-              <input ref={inputRef} type="file" accept={activeTool.id === 'word-pdf' && engineMode === 'browser' ? '.docx' : activeTool.id === 'pdf-visual-docx' && engineMode === 'browser' ? '.pdf,.png,.jpg,.jpeg,.webp,.tif,.tiff,.bmp,.txt,.md' : activeTool.accepts} multiple={activeTool.id === 'image-pdf'} hidden onChange={e => { acceptFiles(e.target.files); e.target.value = ''; }}/><div className="upload-orbit"><Upload size={22}/><span className="orbit-plus">+</span></div><h3>Drop your file here</h3><p>or <button className="browse-link" onClick={e => { e.stopPropagation(); inputRef.current?.click(); }}>browse files</button> from your device</p><span className="file-limit">{activeTool.id === 'word-pdf' && engineMode === 'browser' ? 'DOCX only in browser mode' : activeTool.id === 'pdf-visual-docx' && engineMode === 'browser' ? 'PDF, images, TXT, MD · Office files need server' : activeTool.formats} <i>·</i> UP TO {engineMode === 'server' ? (serverCapabilities?.max_upload_mb || 10) : 80} MB{activeTool.id === 'image-pdf' ? ` · MAX ${engineMode === 'server' ? (serverCapabilities?.max_image_files || 5) : 5} SCANNED IMAGES` : ''}</span>
+              <input ref={inputRef} type="file" accept={activeTool.id === 'word-pdf' && engineMode === 'browser' ? '.docx' : ['pdf-visual-docx', 'pdf-justify-docx'].includes(activeTool.id) && engineMode === 'browser' ? '.pdf,.png,.jpg,.jpeg,.webp,.tif,.tiff,.bmp,.txt,.md' : activeTool.accepts} multiple={activeTool.id === 'image-pdf'} hidden onChange={e => { acceptFiles(e.target.files); e.target.value = ''; }}/><div className="upload-orbit"><Upload size={22}/><span className="orbit-plus">+</span></div><h3>Drop your file here</h3><p>or <button className="browse-link" onClick={e => { e.stopPropagation(); inputRef.current?.click(); }}>browse files</button> from your device</p><span className="file-limit">{activeTool.id === 'word-pdf' && engineMode === 'browser' ? 'DOCX only in browser mode' : ['pdf-visual-docx', 'pdf-justify-docx'].includes(activeTool.id) && engineMode === 'browser' ? 'PDF, images, TXT, MD · Office files need server' : activeTool.formats} <i>·</i> UP TO {engineMode === 'server' ? (serverCapabilities?.max_upload_mb || 10) : 80} MB{activeTool.id === 'image-pdf' ? ` · MAX ${engineMode === 'server' ? (serverCapabilities?.max_image_files || 5) : 5} SCANNED IMAGES` : ''}</span>
             </div> : <div className="file-card"><div className={`file-type ${file.type === 'application/pdf' ? 'type-pdf' : file.type.startsWith('image/') ? 'type-image' : 'type-doc'}`}>{file.type === 'application/pdf' ? <FileText size={20}/> : file.type.startsWith('image/') ? <Image size={20}/> : <FileText size={20}/>}</div><div className="file-details"><strong>{file.name}{batchFiles.length > 1 ? ` + ${batchFiles.length - 1} more` : ''}</strong><span>{prettySize(batchFiles.reduce((sum, item) => sum + item.size, 0) || file.size)}{batchFiles.length > 1 ? ` · ${batchFiles.length} images` : ''} <i>·</i> Ready to process</span></div><button className="remove-file" disabled={busy} onClick={clearCurrent} aria-label="Remove file"><X size={17}/></button></div>}
             {error && <div className="error-message"><X size={15}/>{error}</div>}
-            {busy && <div className="progress-block"><div className="progress-meta"><span>{activeTool.id.startsWith('ocr') ? 'Recognizing page content…' : 'Working on your file…'}</span><span>{progress}%</span></div><div className="progress-track"><span style={{ width: `${progress}%` }}/></div><small>{localFallback ? 'The server limit was reached; retrying in your browser. Keep this tab open.' : engineMode === 'server' ? 'The file is being sent to your configured server over this connection.' : 'Keep this tab open while processing runs locally.'}</small></div>}
+            {busy && <div className="progress-block"><div className="progress-meta"><span>{activeTool.id.startsWith('ocr') ? 'Recognizing page content…' : activeTool.id === 'pdf-justify-docx' ? 'Justifying body layout and preserving page artwork…' : 'Working on your file…'}</span><span>{progress}%</span></div><div className="progress-track"><span style={{ width: `${progress}%` }}/></div><small>{localFallback ? 'The server limit was reached; retrying in your browser. Keep this tab open.' : engineMode === 'server' ? 'The file is being sent to your configured server over this connection.' : 'Keep this tab open while processing runs locally.'}</small></div>}
             {result && <div className="result-card"><div className="success-badge"><BadgeCheck size={18}/></div><div className="result-copy"><strong>{result.label}</strong><span>{result.name || 'Your text is ready to edit'}</span></div>{result.blob && <button className="download-button" onClick={() => { downloadBlob(result.blob, result.name); clearCurrent(); }}><ArrowDownToLine size={16}/> Download</button>}</div>}
             {result?.items?.length > 0 && <div className="pages-list">{result.items.map(item => <div className="page-output" key={item.name}><Image size={16}/><span>{item.name}</span><button onClick={() => { downloadBlob(item.blob, item.name); const remaining = result.items.filter(output => output.name !== item.name); if (remaining.length) setResult({ ...result, items: remaining, label: `${remaining.length} page${remaining.length === 1 ? '' : 's'} remaining to download` }); else clearCurrent(); }} aria-label={`Download ${item.name}`}><ArrowDownToLine size={15}/></button></div>)}</div>}
-            <div className="convert-footer"><div className="local-note"><LockKeyhole size={14}/><span>{engineMode === 'server' ? 'Your self-hosted engine' : '100% local processing'}</span></div><button className="primary-button" disabled={!canRun} onClick={run}>{busy ? <><span className="button-spinner"/> Processing</> : <>{activeTool.id.startsWith('ocr') ? 'Recognize text' : 'Convert file'} <ArrowRight size={16}/></>}</button></div>
+            <div className="convert-footer"><div className="local-note"><LockKeyhole size={14}/><span>{engineMode === 'server' ? 'Your self-hosted engine' : '100% local processing'}</span></div><button className="primary-button" disabled={!canRun} onClick={run}>{busy ? <><span className="button-spinner"/> Processing</> : <>{activeTool.id === 'pdf-justify-docx' ? 'Justify & export Word + PDF' : activeTool.id.startsWith('ocr') ? 'Recognize text' : 'Convert file'} <ArrowRight size={16}/></>}</button></div>
             {(activeTool.id.startsWith('ocr') && (result || ocrText)) && <div className="text-editor"><div className="editor-heading"><div><strong>Recognized text</strong><span>Edit the text below, then export a copy.</span></div><span className="edit-tag">EDITABLE</span></div><textarea value={ocrText} onChange={e => setOcrText(e.target.value)} placeholder="Recognized text will appear here…" aria-label="Recognized editable text"/><div className="export-row"><span>Export text as</span><button onClick={() => exportText('txt')}>.TXT</button><button onClick={() => exportText('docx')}>.DOCX</button><button onClick={() => exportText('pdf')}>.PDF</button></div></div>}
           </div>
           <aside className="right-column"><div className="insight-card"><div className="insight-top"><span className="insight-icon"><ScanText size={18}/></span><span className="recommend-label">GOOD TO KNOW</span></div><h3>Scanned document?</h3><p>A scan is a picture of text. Use OCR to recognize its words, make it searchable, and export editable text.</p><button className="text-action" disabled={busy} onClick={() => selectTool(ALL_TOOLS.find(t => t.id === 'ocr-pdf'))}>Try PDF OCR <ArrowRight size={15}/></button><div className="insight-decoration">Aa</div></div><div className="how-card"><div className="how-title"><span className="how-icon"><ShieldCheck size={16}/></span><strong>{engineMode === 'server' ? 'Self-hosted processing' : 'Private by default'}</strong></div><p>{engineMode === 'server' ? 'The file is processed in a temporary server job folder, which Paperflow removes after the response is sent.' : 'Your documents never leave this browser. Files are processed locally and are not saved to a server.'}</p><div className="how-foot"><CloudOff size={14}/>{engineMode === 'server' ? 'NO THIRD-PARTY CONVERSION API' : 'DOCUMENT NEVER UPLOADED'}</div></div><div className="tip-card"><div className="tip-icon"><Zap size={15}/></div><div><strong>Quick tip</strong><p>For clearer OCR, upload a sharp scan with straight, well-lit pages.</p></div></div></aside>

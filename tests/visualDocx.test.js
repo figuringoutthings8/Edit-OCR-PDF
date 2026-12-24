@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { unzipSync } from 'fflate';
-import { cleanOcrGlyphs, fitOcrLineFont, fitOcrWordBox, fitParagraphFontCaps, enforceMinimumOcrWordGaps, fitPageToWordLimits, makePositionedPdfDocx, pdfViewportPixelsToPoints, scoreOcrWordQuality } from '../src/visualDocx.js';
+import { cleanOcrGlyphs, fitOcrLineFont, fitOcrWordBox, fitParagraphFontCaps, enforceMinimumOcrWordGaps, fitPageToWordLimits, makePositionedPdfDocx, normalizeJustifiedLayout, pdfViewportPixelsToPoints, scoreOcrWordQuality } from '../src/visualDocx.js';
 
 const onePixelPng = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/RZsAAAAASUVORK5CYII=', 'base64');
 
@@ -256,6 +256,24 @@ test('keeps nearby light grayscale watermark artwork while still making scanned 
   assert.equal(canvas.pixels[(45 * canvas.width + 38) * 4], 220);
 });
 
+test('normalizes OCR body margins, justifies full lines, leaves final lines ragged, and evens leading', () => {
+  const makeWord = (text, left, lineIndex, paragraphIndex, top) => ({
+    text, left, top, right: left + 30, bottom: top + 12, lineIndex, paragraphIndex,
+    headerMetadata: false, baselineY: top + 10,
+  });
+  const first = ['The', 'first', 'paragraph', 'continues'].map((text, index) => makeWord(text, 60 + index * 80, 1, 1, 300));
+  const second = ['A', 'short', 'final', 'line'].map((text, index) => makeWord(text, 60 + index * 34, 2, 1, 330));
+  const last = ['Short', 'final', 'line', 'here'].map((text, index) => makeWord(text, 60 + index * 34, 3, 1, 400));
+  const boxes = [...first, ...second, ...last];
+  const fitted = new Map(boxes.map(word => [word, { x: word.left, y: word.top, width: 30, height: 14, fontSize: 10 }]));
+  normalizeJustifiedLayout(boxes, fitted, 500, 600, 1000);
+  assert.equal(fitted.get(first[0]).x, 60);
+  assert.equal(Math.round(fitted.get(first[3]).x + fitted.get(first[3]).width), 330);
+  assert.equal(fitted.get(second[0]).x, 60);
+  assert.ok(Math.abs((fitted.get(second[0]).y - fitted.get(first[0]).y) - 50) < 1);
+  assert.ok(Math.abs((fitted.get(last[0]).y - fitted.get(second[0]).y) - 50) < 1);
+});
+
 test('keeps body OCR editable against wide grayscale scan shading', () => {
   const canvas = new MockCanvas(); canvas.width = 120; canvas.height = 100;
   for (let y = 0; y < canvas.height; y++) for (let x = 0; x < canvas.width; x++) {
@@ -377,4 +395,32 @@ test('creates a valid page-artwork DOCX with positioned editable OCR text', asyn
   assert.match(xml, /Editable/);
   assert.match(xml, /<w:pgSz[^>]+w="12240"[^>]+h="15840"/);
   assert.match(xml, /<wp:extent cx="7772400" cy="10058400"\/>/);
+});
+
+test('returns a separate artwork-preserving PDF alongside the justified DOCX', async () => {
+  const fakePdf = {
+    numPages: 1,
+    async getPage() {
+      return {
+        getViewport: ({ scale }) => ({ width: 100 * scale, height: 100 * scale }),
+        render: () => ({ promise: Promise.resolve() }),
+      };
+    },
+  };
+  const worker = {
+    async recognize() {
+      return { data: { blocks: [{ paragraphs: [{ lines: [{ words: [{
+        text: 'Editable', confidence: 98, bbox: { x0: 40, y0: 40, x1: 120, y1: 80 },
+      }] }] }] }] } };
+    },
+    async terminate() {},
+  };
+  const result = await makePositionedPdfDocx({ name: 'letter.pdf' }, () => {}, {
+    pdfDocument: async () => fakePdf, getOcrWorker: async () => worker,
+    createCanvas: () => new MockCanvas(), normalizeBodyLayout: true, returnPdf: true,
+  });
+  assert.equal(result.docxBlob.type, 'application/vnd.openxmlformats-officedocument.wordprocessingml.document');
+  assert.equal(result.pdfBlob.type, 'application/pdf');
+  assert.ok(result.docxBlob.size > 1000);
+  assert.equal(new TextDecoder().decode(new Uint8Array(await result.pdfBlob.arrayBuffer()).slice(0, 5)), '%PDF-');
 });

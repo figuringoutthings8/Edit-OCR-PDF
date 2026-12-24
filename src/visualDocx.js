@@ -107,6 +107,119 @@ export function enforceMinimumOcrWordGaps(words, fittedWords, pageWidthPt) {
   return fitted;
 }
 
+export function normalizeJustifiedLayout(boxes, fittedByBox, pageWidthPt, canvasWidth, canvasHeight) {
+  const grouped = new Map();
+  for (const box of boxes) {
+    const line = grouped.get(box.lineIndex) || [];
+    line.push(box);
+    grouped.set(box.lineIndex, line);
+  }
+  const bodyLines = [...grouped].map(([lineIndex, words]) => {
+    words.sort((a, b) => a.left - b.left);
+    const left = Math.min(...words.map(word => fittedByBox.get(word)?.x ?? Infinity));
+    const right = Math.max(...words.map(word => {
+      const fitted = fittedByBox.get(word);
+      return fitted ? fitted.x + fitted.width : -Infinity;
+    }));
+    const top = Math.min(...words.map(word => word.top));
+    const bottom = Math.max(...words.map(word => word.bottom));
+    const text = words.map(word => word.text).join(' ');
+    const centeredTitle = top < canvasHeight * 0.5 && words.length <= 10
+      && right - left < pageWidthPt * 0.65
+      && Math.abs((left + right) / 2 - pageWidthPt / 2) < pageWidthPt * 0.1;
+    return { lineIndex, words, left, right, top, bottom, text, centeredTitle };
+  }).filter(line => !line.words.some(word => word.headerMetadata)
+    && line.top >= canvasHeight * 0.22 && line.bottom <= canvasHeight * 0.85
+    && line.words.length >= 2 && !(line.top > canvasHeight * 0.68 && line.words.length < 4)
+    && !line.centeredTitle);
+  const longBodyLines = bodyLines.filter(line => line.words.length >= 4);
+  if (longBodyLines.length < 2) return;
+
+  const quantile = (values, fraction) => {
+    const sorted = [...values].sort((a, b) => a - b);
+    return sorted[Math.min(sorted.length - 1, Math.ceil((sorted.length - 1) * fraction))];
+  };
+  const bodyLeft = median(longBodyLines.map(line => line.left));
+  const bodyRight = quantile(longBodyLines.map(line => line.right), 0.9);
+  const bodyWidth = bodyRight - bodyLeft;
+  if (!Number.isFinite(bodyWidth) || bodyWidth <= pageWidthPt * 0.2) return;
+
+  // Learn a small first-line indentation only when the document consistently uses one;
+  // otherwise normalize paragraph starts to the source page's detected body margin.
+  const linesByParagraph = new Map();
+  bodyLines.forEach(line => {
+    const paragraph = linesByParagraph.get(line.words[0].paragraphIndex) || [];
+    paragraph.push(line);
+    linesByParagraph.set(line.words[0].paragraphIndex, paragraph);
+  });
+  const observedIndents = [];
+  for (const paragraph of linesByParagraph.values()) {
+    paragraph.sort((a, b) => a.top - b.top);
+    if (paragraph.length < 2) continue;
+    const interiorLeft = median(paragraph.slice(1).map(line => line.left));
+    const indent = paragraph[0].left - interiorLeft;
+    if (indent > 2 && indent < pageWidthPt * 0.08) observedIndents.push(indent);
+  }
+  const firstLineIndent = observedIndents.length >= 2 ? median(observedIndents) : 0;
+
+  for (const paragraph of linesByParagraph.values()) {
+    paragraph.sort((a, b) => a.top - b.top);
+    paragraph.forEach((line, linePosition) => {
+      const targetLeft = bodyLeft + (linePosition === 0 ? firstLineIndent : 0);
+      const sourceWidth = line.right - line.left;
+      const isFullLine = line.words.length >= 4 && sourceWidth >= bodyWidth * 0.72;
+      const fitted = line.words.map(word => fittedByBox.get(word));
+      const naturalWidths = line.words.map((word, index) => {
+        const fit = fitted[index];
+        return Math.max(1, Math.min(fit.width, estimatedTextWidthEm(word.text) * fit.fontSize + 0.5));
+      });
+      const totalWordWidth = naturalWidths.reduce((sum, width) => sum + width, 0);
+      const gap = line.words.length > 1 ? (bodyRight - targetLeft - totalWordWidth) / (line.words.length - 1) : -1;
+      if (isFullLine && gap >= 0 && gap <= Math.max(...fitted.map(item => item.fontSize)) * 2.5) {
+        let x = targetLeft;
+        fitted.forEach((item, index) => {
+          item.x = x;
+          item.width = naturalWidths[index];
+          x += naturalWidths[index] + gap;
+        });
+      } else {
+        const shift = targetLeft - line.left;
+        fitted.forEach(item => { item.x += shift; });
+      }
+    });
+  }
+
+  // Normalize inconsistent OCR row spacing without changing page artwork or font sizes.
+  const verticalLines = bodyLines.map(line => {
+    const fitted = line.words.map(word => fittedByBox.get(word));
+    const baseline = median(fitted.map(item => item.y + item.fontSize * 0.82));
+    return { ...line, baseline, fitted };
+  }).sort((a, b) => a.baseline - b.baseline);
+  const gaps = verticalLines.slice(1).map((line, index) => line.baseline - verticalLines[index].baseline).filter(gap => gap > 0);
+  if (gaps.length) {
+    const sortedGaps = [...gaps].sort((a, b) => a - b);
+    const middleGap = sortedGaps.length % 2
+      ? sortedGaps[Math.floor(sortedGaps.length / 2)]
+      : (sortedGaps[sortedGaps.length / 2 - 1] + sortedGaps[sortedGaps.length / 2]) / 2;
+    const regularGaps = sortedGaps.filter(gap => gap <= middleGap * 1.6);
+    const lineSpacing = regularGaps.length % 2
+      ? regularGaps[Math.floor(regularGaps.length / 2)]
+      : regularGaps.length
+        ? (regularGaps[regularGaps.length / 2 - 1] + regularGaps[regularGaps.length / 2]) / 2
+        : middleGap;
+    let previousBaseline = verticalLines[0].baseline;
+    for (let index = 1; index < verticalLines.length; index++) {
+      const line = verticalLines[index];
+      const originalGap = line.baseline - verticalLines[index - 1].baseline;
+      const desiredGap = lineSpacing * (originalGap > lineSpacing * 1.6 ? 1.45 : 1);
+      const nextBaseline = previousBaseline + desiredGap;
+      const shift = nextBaseline - line.baseline;
+      line.fitted.forEach(item => { item.y += shift; });
+      previousBaseline = nextBaseline;
+    }
+  }
+}
+
 export function fitParagraphFontCaps(lineFontCaps, paragraphByLine) {
   const sizesByParagraph = new Map();
   for (const [lineIndex, fontSize] of lineFontCaps) {
@@ -434,12 +547,18 @@ export function cleanOcrGlyphs(canvas, words) {
 // while the browser supplies its local PDF.js renderer and bundled Tesseract worker.
 export async function makePositionedPdfDocx(file, onProgress, {
   pdfDocument, getOcrWorker, createCanvas = () => document.createElement('canvas'),
+  normalizeBodyLayout = false, returnPdf = false,
 } = {}) {
   if (typeof pdfDocument !== 'function' || typeof getOcrWorker !== 'function') {
     throw new Error('The local PDF renderer or OCR worker is not available. Reload the app and try again.');
   }
   const { Document, ImageRun, Packer, Paragraph, SectionType, Textbox, TextRun,
     HorizontalPositionRelativeFrom, VerticalPositionRelativeFrom, TextWrappingType } = await import('docx');
+  const pdfOutput = returnPdf ? await import('pdf-lib').then(({ PDFDocument }) => PDFDocument.create()) : null;
+  const pdfFonts = returnPdf ? await import('pdf-lib').then(async ({ StandardFonts, rgb }) => ({
+    regular: await pdfOutput.embedFont(StandardFonts.Helvetica),
+    bold: await pdfOutput.embedFont(StandardFonts.HelveticaBold), rgb,
+  })) : null;
   const pdf = await pdfDocument(file);
   if (pdf.numPages > 20) throw new Error('Visual Word export is limited to 20 pages in browser mode. Use a shorter PDF.');
   const sections = [];
@@ -511,6 +630,23 @@ export async function makePositionedPdfDocx(file, onProgress, {
         const spaced = enforceMinimumOcrWordGaps(words, fitted, pageWidthPt);
         words.forEach((box, wordIndex) => fittedByBox.set(box, spaced[wordIndex]));
       }
+      if (normalizeBodyLayout) {
+        normalizeJustifiedLayout(boxes, fittedByBox, pageWidthPt, Math.ceil(viewport.width), Math.ceil(viewport.height));
+      }
+      if (pdfOutput) {
+        const page = pdfOutput.addPage([pageWidthPt, pageHeightPt]);
+        const image = await pdfOutput.embedPng(imageBytes);
+        page.drawImage(image, { x: 0, y: 0, width: pageWidthPt, height: pageHeightPt });
+        boxes.forEach(box => {
+          const fitted = fittedByBox.get(box);
+          const [red, green, blue] = box.color.match(/.{2}/g).map(channel => parseInt(channel, 16) / 255);
+          page.drawText(box.text, {
+            x: fitted.x, y: pageHeightPt - fitted.y - fitted.fontSize * 0.82,
+            size: fitted.fontSize, font: box.bold ? pdfFonts.bold : pdfFonts.regular,
+            color: pdfFonts.rgb(red, green, blue), maxWidth: Math.max(1, fitted.width),
+          });
+        });
+      }
       const children = [new ImageRun({
         data: imageBytes, type: 'png', transformation: { width: pageWidthPt * 96 / 72, height: pageHeightPt * 96 / 72 },
         floating: {
@@ -550,5 +686,8 @@ export async function makePositionedPdfDocx(file, onProgress, {
     properties: { ...section.properties, ...(index ? { type: SectionType.NEXT_PAGE } : {}) },
   })) });
   onProgress(96);
-  return Packer.toBlob(doc);
+  const docxBlob = await Packer.toBlob(doc);
+  if (!pdfOutput) return docxBlob;
+  const pdfBytes = await pdfOutput.save();
+  return { docxBlob, pdfBlob: new Blob([pdfBytes], { type: 'application/pdf' }) };
 }

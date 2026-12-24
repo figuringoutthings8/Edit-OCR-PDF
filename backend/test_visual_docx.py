@@ -108,6 +108,33 @@ def test_artwork_guard_ignores_scanned_paper_variation_but_protects_dark_pen_ink
     assert visual_converter._line_overlaps_protected_artwork(page, words)
 
 
+def test_justified_layout_equalizes_body_margins_and_row_spacing_without_touching_artwork():
+    rows = {}
+    for line_key, top, xs in [
+        ("first", 300, [60, 140, 240, 340]),
+        ("second", 330, [60, 94, 128, 162]),
+        ("third", 400, [60, 94, 128, 162]),
+    ]:
+        words = [((x, top, x + 20, top + 12), text) for x, text in zip(xs, ["The", "body", "line", "continues"])]
+        rows[line_key] = {
+            "paragraph": "p1", "words": words,
+            "bounds": [xs[0], top, xs[-1] + 20, top + 12], "baselines": [top + 12] * 4,
+        }
+    baselines = {"first": 312, "second": 342, "third": 412}
+    offsets = {}
+    result = visual_converter._normalize_justified_layout_offsets(
+        rows, {key: 10 for key in rows}, {"p1": 10}, baselines,
+        500, 842, 600, 1000, offsets,
+    )
+    first_word_boxes = rows["first"]["words"]
+    first_line_positions = [box[0] + result[("first", box, text)] for box, text in first_word_boxes]
+    assert first_line_positions[0] == 60
+    assert first_line_positions[-1] + 20 > 300
+    assert result[("second", *rows["second"]["words"][0])] == 0
+    assert baselines["second"] > 342
+    assert baselines["third"] - baselines["second"] < 80
+
+
 def test_contextually_clear_short_body_word_is_retained_but_stamp_noise_is_not():
     body = [
         (10, 300, 24, 320, "To", 96),
@@ -448,6 +475,28 @@ def test_visual_docx_normalizes_supported_inputs_to_pdf_before_ocr(tmp_path, mon
         assert calls and calls[0][0] == adapter
     else:
         assert calls == []
+
+
+def test_justified_visual_docx_returns_both_word_and_pdf_with_artwork_aware_mode(tmp_path, monkeypatch):
+    source = tmp_path / "letter.pdf"
+    source.write_bytes(b"mock source")
+    word = tmp_path / "letter-justified.docx"
+    pdf = tmp_path / "letter-justified.pdf"
+    word.write_bytes(b"word file")
+    pdf.write_bytes(b"pdf file")
+    calls = []
+    monkeypatch.setattr(converter, "get_pdf_page_count", lambda *_args: 1)
+    monkeypatch.setattr(converter, "pdf_to_visual_docx", lambda _source, *_args: calls.append(_args[-1]) or word)
+    monkeypatch.setattr(converter, "office_convert", lambda _source, _out, target: pdf if target == "pdf" else None)
+
+    archive, metadata = converter.convert(source, tmp_path, "visual-docx-justify", 200, "eng", False)
+
+    assert metadata is None
+    assert calls == [True]
+    with ZipFile(archive) as package:
+        assert set(package.namelist()) == {"letter-justified.docx", "letter-justified.pdf"}
+        assert package.read("letter-justified.docx") == b"word file"
+        assert package.read("letter-justified.pdf") == b"pdf file"
 
 
 def test_visual_docx_keeps_header_reference_and_date_as_artwork(tmp_path, monkeypatch):

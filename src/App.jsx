@@ -3,6 +3,7 @@ import { unzipSync } from 'fflate';
 import { flattenOcrWords } from './ocrWords.js';
 import { makePositionedPdfDocx } from './visualDocx.js';
 import { isConversionServerLimitError } from './serverErrors.js';
+import { browserVisualInputError, isBrowserVisualInput } from './visualInput.js';
 import {
   AlignJustify, ArrowDownToLine, ArrowLeftRight, ArrowRight, BadgeCheck, BookOpenText, Check,
   ChevronDown, CircleHelp, CloudOff, FileImage, FileInput, FileOutput,
@@ -253,7 +254,7 @@ async function visualPdfFromInput(file) {
     const pdf = await makePdf(await file.text());
     return new File([pdf], outputName(file.name, 'pdf'), { type: 'application/pdf' });
   }
-  throw new Error('This document type needs the self-hosted conversion engine to preserve its original page layout and margins. Reconnect the server and try again.');
+  throw browserVisualInputError(file.name);
 }
 async function recognizeImage(image, worker, onProgress) {
   const { data } = await worker.recognize(image, {}, { text: true, blocks: true });
@@ -437,6 +438,7 @@ export default function App() {
           // If the server is unreachable or times out, build supported page-artwork output locally.
           // Do not hide HTTP/conversion errors such as unsupported files or server page limits.
           if (!canRunVisualLocally(serverError)) throw serverError;
+          if (!isBrowserVisualInput(file.name)) throw browserVisualInputError(file.name);
           setLocalFallback(true);
           console.warn('Visual Word server connection failed; creating a supported input locally in this browser.', serverError);
           const visualPdf = await visualPdfFromInput(file);

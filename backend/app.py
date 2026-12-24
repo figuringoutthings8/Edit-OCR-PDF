@@ -442,7 +442,10 @@ def convert(source: Path, out_dir: Path, target: str, dpi: int, language: str, u
     suffix = source.suffix.lower().lstrip(".")
     ocr_text: str | None = None
     if target in {"visual-docx", "visual-docx-justify"}:
-        justify_body = target == "visual-docx-justify"
+        # The visual Word tool also normalizes OCR body margins, justification, and spacing;
+        # the paired variant additionally returns a matching PDF.
+        normalize_body = target in {"visual-docx", "visual-docx-justify"}
+        return_pdf = target == "visual-docx-justify"
         # Normalize every supported source into PDF first so the page's physical size,
         # margins, and layout are rendered as artwork before OCR text is overlaid.
         visual_source = source
@@ -459,8 +462,8 @@ def convert(source: Path, out_dir: Path, target: str, dpi: int, language: str, u
             raise ConversionError(f"This server limits documents to {MAX_PDF_PAGES} pages per job.")
         if page_count > MAX_VISUAL_DOCX_PAGES:
             raise ConversionError(f"Visual Word export is limited to {MAX_VISUAL_DOCX_PAGES} pages on this server.")
-        word_file = pdf_to_visual_docx(visual_source, out_dir, dpi, language, justify_body)
-        if not justify_body:
+        word_file = pdf_to_visual_docx(visual_source, out_dir, dpi, language, normalize_body)
+        if not return_pdf:
             return word_file, None
         pdf_file = office_convert(word_file, out_dir, "pdf")
         archive = out_dir / f"{source.stem}-justified-output.zip"

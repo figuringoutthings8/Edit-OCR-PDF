@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { unzipSync } from 'fflate';
-import { cleanOcrGlyphs, fitOcrLineFont, fitOcrWordBox, fitParagraphFontCaps, enforceMinimumOcrWordGaps, fitPageToWordLimits, makePositionedPdfDocx, normalizeJustifiedLayout, pdfViewportPixelsToPoints, scoreOcrWordQuality } from '../src/visualDocx.js';
+import { clearOcrBodyRows, cleanOcrGlyphs, fitOcrLineFont, fitOcrWordBox, fitParagraphFontCaps, enforceMinimumOcrWordGaps, fitPageToWordLimits, makePositionedPdfDocx, normalizeJustifiedLayout, pdfViewportUnitsToPoints, scoreOcrWordQuality } from '../src/visualDocx.js';
 
 const onePixelPng = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/RZsAAAAASUVORK5CYII=', 'base64');
 
@@ -35,10 +35,10 @@ class MockCanvas {
 }
 
 test('fits editable OCR words to their source glyph bounds instead of expanding into page margins', () => {
-  const renderScale = 200 / 96;
+  const renderScale = 200 / 72;
   const pageScale = 1;
-  const box = { left: 67.34 * renderScale / 0.75, top: 215.45 * renderScale / 0.75,
-    right: 87.79 * renderScale / 0.75, bottom: 227.22 * renderScale / 0.75, text: 'This' };
+  const box = { left: 67.34 * renderScale, top: 215.45 * renderScale,
+    right: 87.79 * renderScale, bottom: 227.22 * renderScale, text: 'This' };
   const fitted = fitOcrWordBox(box, renderScale, pageScale, 592, 826);
   assert.ok(fitted.fontSize >= 8 && fitted.fontSize <= 9.5);
   assert.ok(fitted.x + fitted.width <= 592);
@@ -99,7 +99,7 @@ test('expands a narrow OCR word box left when OCR clips leading printed glyphs',
 
 test('sizes OCR from visible glyph height instead of shrinking it as if it included line leading', () => {
   const fontSize = fitOcrLineFont([{ left: 0, top: 0, right: 800, bottom: 20, text: 'OK' }], 1);
-  assert.ok(Math.abs(fontSize - 15.75) < 1e-9);
+  assert.ok(Math.abs(fontSize - 21) < 1e-9);
 });
 
 test('slightly increases body font size to match the scanned source text', () => {
@@ -108,7 +108,7 @@ test('slightly increases body font size to match the scanned source text', () =>
     left: 0, top: 0, right: 470.94 * pxPerPtAtRender,
     bottom: 11.77 * pxPerPtAtRender,
     text: 'This is to certify that Mr. Prabesh Kuikel, worked as a waiter and senior waiter in our company for four',
-  }], 200 / 96);
+  }], 200 / 72);
   assert.ok(fontSize >= 9.4 && fontSize <= 9.6);
 });
 
@@ -147,9 +147,9 @@ test('uses a shared OCR line baseline for mixed-height words', () => {
   assert.equal(tall.y, short.y);
 });
 
-test('converts PDF.js scale-one viewport CSS pixels to physical PDF points', () => {
-  assert.equal(pdfViewportPixelsToPoints(96), 72);
-  assert.equal(pdfViewportPixelsToPoints(816), 612);
+test('retains PDF.js scale-one viewport dimensions as PDF points', () => {
+  assert.equal(pdfViewportUnitsToPoints(595), 595);
+  assert.equal(pdfViewportUnitsToPoints(842), 842);
 });
 
 test('fits portrait, landscape, and oversized pages uniformly without changing edge-padding proportions', () => {
@@ -254,6 +254,46 @@ test('keeps nearby light grayscale watermark artwork while still making scanned 
   assert.deepEqual(positioned.map(word => word.text), ['Body']);
   assert.equal(canvas.pixels[(45 * canvas.width + 17) * 4], 220);
   assert.equal(canvas.pixels[(45 * canvas.width + 38) * 4], 220);
+});
+
+test('clears original OCR body rows without changing letterhead or lower signatures', () => {
+  const canvas = new MockCanvas();
+  canvas.width = 40; canvas.height = 100;
+  for (let y = 30; y < 38; y++) for (let x = 8; x < 32; x++) {
+    const offset = (y * canvas.width + x) * 4;
+    canvas.pixels.set([75, 75, 75, 255], offset);
+  }
+  const headerBefore = Array.from(canvas.pixels.slice(5 * 40 * 4, 5 * 40 * 4 + 4));
+  const signatureBefore = Array.from(canvas.pixels.slice(80 * 40 * 4, 80 * 40 * 4 + 4));
+  clearOcrBodyRows(canvas, [
+    { lineIndex: 1, left: 8, right: 20, top: 30, bottom: 38 },
+    { lineIndex: 1, left: 21, right: 32, top: 30, bottom: 38 },
+    { lineIndex: 2, left: 8, right: 15, top: 75, bottom: 82 },
+    { lineIndex: 3, left: 8, right: 15, top: 10, bottom: 17, headerMetadata: true },
+  ]);
+  const bodyPixel = (31 * canvas.width + 10) * 4;
+  assert.ok(canvas.pixels[bodyPixel] > 200, 'underlying body text is replaced with nearby paper tone');
+  assert.deepEqual(Array.from(canvas.pixels.slice(5 * 40 * 4, 5 * 40 * 4 + 4)), headerBefore);
+  assert.deepEqual(Array.from(canvas.pixels.slice(80 * 40 * 4, 80 * 40 * 4 + 4)), signatureBefore);
+
+  const stamped = new MockCanvas();
+  stamped.width = 40; stamped.height = 100;
+  for (let y = 30; y < 38; y++) for (let x = 8; x < 32; x++) {
+    stamped.pixels.set([75, 75, 75, 255], (y * stamped.width + x) * 4);
+  }
+  for (let y = 31; y < 36; y++) for (let x = 18; x < 22; x++) {
+    stamped.pixels.set([205, 45, 55, 255], (y * stamped.width + x) * 4);
+  }
+  const stampPixel = (32 * stamped.width + 19) * 4;
+  const textPixel = (32 * stamped.width + 10) * 4;
+  const originalStamp = Array.from(stamped.pixels.slice(stampPixel, stampPixel + 4));
+  const originalText = Array.from(stamped.pixels.slice(textPixel, textPixel + 4));
+  clearOcrBodyRows(stamped, [
+    { lineIndex: 1, left: 8, right: 20, top: 30, bottom: 38 },
+    { lineIndex: 1, left: 21, right: 32, top: 30, bottom: 38 },
+  ]);
+  assert.deepEqual(Array.from(stamped.pixels.slice(stampPixel, stampPixel + 4)), originalStamp);
+  assert.deepEqual(Array.from(stamped.pixels.slice(textPixel, textPixel + 4)), originalText);
 });
 
 test('normalizes OCR body margins, justifies full lines, leaves final lines ragged, and evens leading', () => {
@@ -365,7 +405,7 @@ test('creates a valid page-artwork DOCX with positioned editable OCR text', asyn
     numPages: 1,
     async getPage() {
       return {
-        getViewport: ({ scale }) => ({ width: 816 * scale, height: 1056 * scale }),
+        getViewport: ({ scale }) => ({ width: 612 * scale, height: 792 * scale }),
         render: () => ({ promise: Promise.resolve() }),
       };
     },

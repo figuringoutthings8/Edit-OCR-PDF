@@ -13,7 +13,8 @@ function lowerQuartile(values) {
   return values[Math.floor((values.length - 1) * 0.25)];
 }
 
-const PDF_CSS_PIXELS_PER_POINT = 96 / 72;
+// PDF.js scale-one viewport dimensions are expressed in PDF user units (normally points),
+// even though the canvas backing store is in physical pixels.
 
 function correctNarrowWordBoxes(words) {
   const ordered = [...words].sort((a, b) => a.bbox.x0 - b.bbox.x0);
@@ -54,8 +55,8 @@ export function fitPageToWordLimits(widthPt, heightPt) {
   return [widthPt * scale, heightPt * scale];
 }
 
-export function pdfViewportPixelsToPoints(pixels) {
-  return pixels / PDF_CSS_PIXELS_PER_POINT;
+export function pdfViewportUnitsToPoints(pixels) {
+  return pixels;
 }
 
 export function estimatedTextWidthEm(text) {
@@ -78,8 +79,8 @@ export function fitOcrLineFont(words, renderScale) {
   const right = Math.max(...words.map(word => word.right));
   const bottom = Math.max(...words.map(word => word.bottom));
   const text = words.map(word => word.text).join(' ');
-  const widthPt = pdfViewportPixelsToPoints((right - left) / renderScale);
-  const heightPt = pdfViewportPixelsToPoints((bottom - top) / renderScale);
+  const widthPt = pdfViewportUnitsToPoints((right - left) / renderScale);
+  const heightPt = pdfViewportUnitsToPoints((bottom - top) / renderScale);
   // Tesseract word boxes bound visible glyphs, not a full em box; scaling that ink height
   // by 0.76 (as if it included leading) made ordinary body text roughly one size too small.
   return Math.max(0.5, Math.min(24, heightPt * 1.05, widthPt / estimatedTextWidthEm(text) * 1.0));
@@ -236,16 +237,16 @@ export function fitParagraphFontCaps(lineFontCaps, paragraphByLine) {
 }
 
 export function fitOcrWordBox(box, renderScale, pageScale, pageWidthPt, pageHeightPt, lineFontSizeCap = null, baselineY = null, headerYOffsetPt = 0) {
-  const x = Math.min(Math.max(0, pdfViewportPixelsToPoints(box.left / renderScale) * pageScale), Math.max(0, pageWidthPt - 1));
-  let y = Math.min(Math.max(0, pdfViewportPixelsToPoints(box.top / renderScale) * pageScale), Math.max(0, pageHeightPt - 1));
-  const sourceWidth = Math.max(1, pdfViewportPixelsToPoints((box.right - box.left) / renderScale));
-  const sourceHeight = Math.max(1, pdfViewportPixelsToPoints((box.bottom - box.top) / renderScale));
+  const x = Math.min(Math.max(0, pdfViewportUnitsToPoints(box.left / renderScale) * pageScale), Math.max(0, pageWidthPt - 1));
+  let y = Math.min(Math.max(0, pdfViewportUnitsToPoints(box.top / renderScale) * pageScale), Math.max(0, pageHeightPt - 1));
+  const sourceWidth = Math.max(1, pdfViewportUnitsToPoints((box.right - box.left) / renderScale));
+  const sourceHeight = Math.max(1, pdfViewportUnitsToPoints((box.bottom - box.top) / renderScale));
   const fontLimit = lineFontSizeCap == null
     ? Math.min(sourceHeight * 0.76, sourceWidth / estimatedTextWidthEm(box.text) * 1.0)
     : lineFontSizeCap;
   const fontSize = Math.max(0.5, Math.min(Math.min(24, fontLimit) * pageScale, pageHeightPt / 1.4));
   if (Number.isFinite(baselineY)) {
-    const baselinePt = pdfViewportPixelsToPoints(baselineY / renderScale) * pageScale;
+    const baselinePt = pdfViewportUnitsToPoints(baselineY / renderScale) * pageScale;
     // Anchor every word on a Tesseract row to the same baseline rather than aligning
     // mixed-case words by their differing ink-box tops.
     y = Math.min(Math.max(0, baselinePt - fontSize * 0.82 - headerYOffsetPt), Math.max(0, pageHeightPt - 1));
@@ -299,6 +300,67 @@ function hasProtectedArtwork(pixels, width, height, box) {
   // Only a concentrated near-black ring signal is strong enough to indicate nearby pen ink.
   const darkInkNearby = darkRingNeutral >= Math.max(24, Math.ceil(ringNeutral * 0.015));
   return (sampled > 0 && colored >= 3 && colored / sampled >= 0.005) || darkInkNearby;
+}
+
+export function clearOcrBodyRows(canvas, boxes) {
+  const grouped = new Map();
+  for (const box of boxes || []) {
+    if (box.headerMetadata || box.top < canvas.height * 0.22 || box.bottom > canvas.height * 0.65) continue;
+    const row = grouped.get(box.lineIndex) || [];
+    row.push(box);
+    grouped.set(box.lineIndex, row);
+  }
+  const context = canvas.getContext('2d', { willReadFrequently: true });
+  const image = context.getImageData(0, 0, canvas.width, canvas.height);
+  const data = image.data;
+  const sample = (x, y) => {
+    const channels = [[], [], []];
+    for (let dy = -1; dy <= 1; dy++) for (const dx of [-2, -1, 0, 1, 2]) {
+      const sx = Math.max(0, Math.min(canvas.width - 1, x + dx));
+      const sy = Math.max(0, Math.min(canvas.height - 1, y + dy));
+      const offset = (sy * canvas.width + sx) * 4;
+      const rgb = [data[offset], data[offset + 1], data[offset + 2]];
+      const luminance = (rgb[0] + rgb[1] + rgb[2]) / 3;
+      const chroma = Math.max(...rgb) - Math.min(...rgb);
+      if (luminance < 145 || chroma > 32) continue;
+      rgb.forEach((value, channel) => channels[channel].push(value));
+    }
+    return channels.map(values => {
+      if (!values.length) return 238;
+      values.sort((a, b) => a - b);
+      return values[Math.floor(values.length / 2)];
+    });
+  };
+  for (const words of grouped.values()) {
+    if (words.length < 2) continue;
+    const left = Math.max(1, Math.floor(Math.min(...words.map(word => word.left))));
+    const right = Math.min(canvas.width - 1, Math.ceil(Math.max(...words.map(word => word.right))));
+    const top = Math.max(0, Math.floor(Math.min(...words.map(word => word.top))));
+    const bottom = Math.min(canvas.height, Math.ceil(Math.max(...words.map(word => word.bottom))));
+    if (right <= left || bottom <= top) continue;
+    let coloredPixels = 0;
+    const rowPixels = (right - left) * (bottom - top);
+    for (let y = top; y < bottom && coloredPixels < 3; y++) for (let x = left; x < right; x++) {
+      const offset = (y * canvas.width + x) * 4;
+      const red = data[offset]; const green = data[offset + 1]; const blue = data[offset + 2];
+      const maximum = Math.max(red, green, blue); const minimum = Math.min(red, green, blue);
+      if (maximum - minimum >= 34 && maximum - minimum > maximum * 0.16) coloredPixels++;
+    }
+    if (coloredPixels >= 3 && coloredPixels / rowPixels >= 0.005) continue;
+    for (let y = top; y < bottom; y++) {
+      const before = sample(left - 2, y);
+      const after = sample(right + 2, y);
+      const span = Math.max(1, right - left - 1);
+      for (let x = left; x < right; x++) {
+        const ratio = (x - left) / span;
+        const offset = (y * canvas.width + x) * 4;
+        for (let channel = 0; channel < 3; channel++) {
+          data[offset + channel] = Math.round(before[channel] * (1 - ratio) + after[channel] * ratio);
+        }
+      }
+    }
+  }
+  context.putImageData(image, 0, 0);
 }
 
 export function cleanOcrGlyphs(canvas, words) {
@@ -574,8 +636,8 @@ export async function makePositionedPdfDocx(file, onProgress, {
       const page = await pdf.getPage(index);
       const baseViewport = page.getViewport({ scale: 1 });
       const remainingPixels = pixelBudget - renderedPixels;
-      // PDF.js viewport dimensions at scale 1 are CSS pixels (96 DPI), not PDF points.
-      const scale = Math.min(200 / 96, Math.sqrt(12_000_000 / (baseViewport.width * baseViewport.height)), Math.sqrt(remainingPixels / (baseViewport.width * baseViewport.height)));
+      // PDF.js scale-one viewport units are PDF points; target 200 image pixels per 72-point inch.
+      const scale = Math.min(200 / 72, Math.sqrt(12_000_000 / (baseViewport.width * baseViewport.height)), Math.sqrt(remainingPixels / (baseViewport.width * baseViewport.height)));
       if (!Number.isFinite(scale) || scale < 1) throw new Error('This PDF is too large for in-browser visual Word export. Try fewer pages or use the self-hosted engine.');
       const viewport = page.getViewport({ scale });
       const canvas = createCanvas();
@@ -602,13 +664,14 @@ export async function makePositionedPdfDocx(file, onProgress, {
         if (enhancedPixels) context.putImageData(sourcePixels, 0, 0);
       }
       const boxes = cleanOcrGlyphs(canvas, flattenOcrWordsWithLines(data));
+      if (normalizeBodyLayout) clearOcrBodyRows(canvas, boxes);
       const png = await new Promise((resolve, reject) => canvas.toBlob(blob => blob ? resolve(blob) : reject(new Error(`Could not render PDF page ${index} for Word export.`)), 'image/png'));
       const imageBytes = new Uint8Array(await png.arrayBuffer());
       canvas.width = 0; canvas.height = 0;
-      const sourcePageWidthPt = pdfViewportPixelsToPoints(baseViewport.width);
-      const sourcePageHeightPt = pdfViewportPixelsToPoints(baseViewport.height);
+      const sourcePageWidthPt = pdfViewportUnitsToPoints(baseViewport.width);
+      const sourcePageHeightPt = pdfViewportUnitsToPoints(baseViewport.height);
       const [pageWidthPt, pageHeightPt] = fitPageToWordLimits(sourcePageWidthPt, sourcePageHeightPt);
-      // This ratio is only the uniform Word-size cap; CSS-pixel-to-point conversion is already done.
+      // This ratio is only the uniform Word-size cap; PDF.js viewport units are already points.
       const pageScale = pageWidthPt / sourcePageWidthPt;
       const wordsByLine = new Map();
       boxes.forEach(box => {

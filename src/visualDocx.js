@@ -476,7 +476,26 @@ export function cleanOcrGlyphs(canvas, words, { cv } = {}) {
       if (Math.max(...delta.map(Math.abs)) > 100) for (let c = 0; c < 3; c++) inkDeltas[c].push(delta[c]);
     }
     if (!inkDeltas[0].length) {
-      positioned.push({ text: (word.__visualText ?? word.text).trim(), left, top, right, bottom, color: '202020', lineIndex: lineIndexByWord.get(word) ?? positioned.length, paragraphIndex: paragraphIndexByWord.get(word) ?? positioned.length, baselineY: baselineByWord.get(word), headerMetadata, bold: boldByWord.get(word) ?? false });
+      let fallbackColor = '202020';
+      if (inpaintMask && Math.max(...background) - Math.min(...background) <= 28) {
+        const faintInk = [[], [], []];
+        const faintPixels = [];
+        for (let y = top; y < bottom; y++) for (let x = left; x < right; x++) {
+          const offset = (y * width + x) * 4;
+          const pixel = [original[offset], original[offset + 1], original[offset + 2]];
+          const chroma = Math.max(...pixel) - Math.min(...pixel);
+          const darkness = (background[0] + background[1] + background[2] - pixel[0] - pixel[1] - pixel[2]) / 3;
+          if (chroma > 28 || darkness < 14) continue;
+          faintPixels.push(y * width + x);
+          pixel.forEach((value, channel) => faintInk[channel].push(value));
+        }
+        const boxArea = Math.max(1, (right - left) * (bottom - top));
+        if (faintPixels.length >= 3 && faintPixels.length <= boxArea * 0.55) {
+          faintPixels.forEach(pixel => { inpaintMask[pixel] = 255; });
+          fallbackColor = faintInk.map(channel => Math.round(lowerInkQuantile(channel)).toString(16).padStart(2, '0')).join('').toUpperCase();
+        }
+      }
+      positioned.push({ text: (word.__visualText ?? word.text).trim(), left, top, right, bottom, color: fallbackColor, lineIndex: lineIndexByWord.get(word) ?? positioned.length, paragraphIndex: paragraphIndexByWord.get(word) ?? positioned.length, baselineY: baselineByWord.get(word), headerMetadata, bold: boldByWord.get(word) ?? false });
       continue;
     }
     const inkVector = inkDeltas.map(median);

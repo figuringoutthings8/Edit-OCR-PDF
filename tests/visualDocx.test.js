@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { unzipSync } from 'fflate';
+import { loadOpenCv } from '../src/ocrInpaint.js';
 import { cleanOcrGlyphs, fitOcrLineFont, fitOcrWordBox, fitParagraphFontCaps, enforceMinimumOcrWordGaps, fitPageToWordLimits, makePositionedPdfDocx, normalizeJustifiedLayout, pdfViewportUnitsToPoints, scoreOcrWordQuality } from '../src/visualDocx.js';
 
 const onePixelPng = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/RZsAAAAASUVORK5CYII=', 'base64');
@@ -62,6 +63,22 @@ test('preserves a recognized letter greeting as original artwork instead of repl
   }));
   assert.deepEqual(cleanOcrGlyphs(canvas, words), []);
   assert.deepEqual(canvas.pixels, original);
+});
+
+test('removes very faint grayscale source glyphs from the background before replacing OCR text', async () => {
+  const cv = await loadOpenCv();
+  const canvas = new MockCanvas(); canvas.width = 120; canvas.height = 120;
+  // A washed-out scanned word: no pixel reaches the normal strong-ink threshold.
+  for (const [x, y] of [[42, 54], [43, 54], [44, 54], [42, 55], [44, 55], [42, 56], [43, 56], [44, 56]]) {
+    canvas.pixels.set([238, 238, 238, 255], (y * canvas.width + x) * 4);
+  }
+  const positioned = cleanOcrGlyphs(canvas, [{
+    text: 'faint', confidence: 95, __visualLineId: 'faint-line', bbox: { x0: 40, y0: 50, x1: 50, y1: 60 },
+  }], { cv });
+  assert.equal(positioned.length, 1);
+  assert.equal(positioned[0].text, 'faint');
+  const glyphPixel = (55 * canvas.width + 43) * 4;
+  assert.ok(canvas.pixels[glyphPixel] > 238, 'the faint source glyph is inpainted, not left as a gray shadow');
 });
 
 test('keeps only the date and Ref. No. editable while preserving the header stamp and rules', () => {

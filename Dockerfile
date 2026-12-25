@@ -5,6 +5,9 @@ RUN npm ci
 COPY index.html vite.config.js ./
 COPY src ./src
 COPY scripts ./scripts
+# This image is the frontend for docker-compose's same-origin /api proxy.
+# Default it to the companion self-hosted backend rather than browser-only mode.
+ENV VITE_SELF_HOSTED_MODE=true
 RUN npm run build
 
 FROM nginx:1.27-alpine

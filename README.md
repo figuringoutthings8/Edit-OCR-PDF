@@ -13,7 +13,7 @@ cp .env.example .env
 docker compose up --build -d
 ```
 
-Open **http://127.0.0.1:8080** and use the **Engine** control. If you set `PAPERFLOW_API_KEY` in `.env`, enter that same key in the Engine panel. The API is private behind the frontend container. Uploaded files are put in a temporary job folder and removed after the response. See `.env.example` to tune upload size, timeouts, OCR languages, and worker concurrency.
+Open **http://127.0.0.1:8080**. The Compose frontend is built in self-hosted mode and points at its same-origin `/api` proxy automatically. If you set `PAPERFLOW_API_KEY` in `.env`, enter that same key in the Engine panel. The API is private behind the frontend container. Uploaded files are put in a temporary job folder and removed after the response. See `.env.example` to tune upload size, timeouts, OCR languages, and worker concurrency.
 
 ## Deploy the complete app on Render Free (one service)
 
